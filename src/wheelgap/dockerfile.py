@@ -2053,17 +2053,72 @@ def _uv_env_problem(flags: Sequence[str], settings: Mapping[str, str]) -> str | 
     return None
 
 
-def _read_flag_words(rest: list[str], i: int) -> int:
-    """How many words from `rest[i]` on are a `pip install` flag that is read and ignored, with its value: 0 when
-    `rest[i]` isn't one, or its value isn't one pip takes (pip exits then, and wheelgap refuses the line)."""
-    if rest[i] in _PIP_HARMLESS_FLAGS:
-        return 1
+# Flags that `pip uninstall` takes without naming packages of its own (beyond _PIP_VALUE_FLAGS).
+# `-r`/`--requirement` is left out on purpose so it keeps being refused.
+_PIP_UNINSTALL_FLAGS = frozenset(
+    "-y --yes -q --quiet -v --verbose --no-input --no-cache-dir --disable-pip-version-check --no-color "
+    "--break-system-packages --dry-run".split()
+)
+_UV_UNINSTALL_FLAGS = frozenset("--system --break-system-packages --dry-run".split())
+_UNINSTALL_NAME_RE = re.compile(r"[A-Za-z0-9._-]+", re.ASCII)
+
+
+def _read_value_flag_words(rest: list[str], i: int) -> int:
+    """How many words from `rest[i]` on are a flag of _PIP_VALUE_FLAGS with its value, or 0."""
     option, equals, value = rest[i].partition("=")
     if option not in _PIP_VALUE_FLAGS:
         return 0
     if equals:
         return 1 if re.fullmatch(_PIP_VALUE_FLAGS[option], value) else 0
     return 2 if i + 1 < len(rest) and re.fullmatch(_PIP_VALUE_FLAGS[option], rest[i + 1]) else 0
+
+
+def _read_flag_words(rest: list[str], i: int) -> int:
+    """How many words from `rest[i]` on are a `pip install` flag that is read and ignored, with its value: 0 when
+    `rest[i]` isn't one, or its value isn't one pip takes (pip exits then, and wheelgap refuses the line)."""
+    if rest[i] in _PIP_HARMLESS_FLAGS:
+        return 1
+    return _read_value_flag_words(rest, i)
+
+
+def _harmless_uninstall(args: list[_Word], uv: bool) -> bool:
+    """Whether `pip uninstall` or `uv pip uninstall` removes only _INSTALLER_TOOLS (pip, setuptools, wheel).
+
+    Any variable, unknown flag, `-r FILE` or listed dependency returns False so the caller refuses it.
+    """
+    if any(not word.exact for word in args[1:]):
+        return False
+    texts = [word.text for word in args[1:]]
+    packages: list[str] = []
+    uv_read: list[tuple[_UvFlag, str, str | None]] = []
+    i = 0
+    while i < len(texts):
+        word = texts[i]
+        if uv:
+            if found := _uv_flag(texts, i, "pip"):
+                flag, width, value = found
+                uv_read.append((flag, word.partition("=")[0], value))
+                i += width
+                continue
+            if word in _UV_UNINSTALL_FLAGS:
+                i += 1
+                continue
+        else:
+            if word in _PIP_UNINSTALL_FLAGS or re.fullmatch(r"-(?:q+|v+)", word):
+                i += 1
+                continue
+            if width := _read_value_flag_words(texts, i):
+                i += width
+                continue
+        if word.startswith("-"):
+            return False
+        packages.append(word)
+        i += 1
+    if uv and _uv_flags_problem(uv_read):
+        return False
+    return bool(packages) and all(
+        _UNINSTALL_NAME_RE.fullmatch(name) and _requirement_name(name) in _INSTALLER_TOOLS for name in packages
+    )
 
 
 # PEP 751 lock names (packaging.pylock.is_valid_pylock_path): pip 26.1 and later install `pip install -r pylock.toml`
@@ -4071,6 +4126,8 @@ class _RunReader:
         subcommand = args[0].text if args[0].exact else None
         if subcommand in ("--version", "-V", "list", "freeze", "check", "show", "cache", "help", "debug", "tree"):
             return "pip", ""  # nothing is installed, and nothing is read
+        if subcommand == "uninstall" and _harmless_uninstall(args, uv):
+            return "pip", ""
         if subcommand != "install":
             stop(
                 f"`{tool} {_shown(args[0].text, 40)}`: only `install` is read of {tool}'s commands, and this one may "

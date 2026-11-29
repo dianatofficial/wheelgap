@@ -5656,6 +5656,21 @@ def test_cli_dockerfile_inputs_warns_about_a_project_script_after_the_install(tm
     assert not [entry for entry in data["dockerfile_notes"] if entry["kind"] == "passed-over:project-scripts"]
 
 
+def test_dockerfile_requirements_accepts_two_stage_uninstall_of_installer_tools(tmp_path):
+    dockerfile = (
+        "FROM python:3.13-slim AS builder\n"
+        "WORKDIR /app\n"
+        "COPY requirements.txt .\n"
+        "RUN pip install -r requirements.txt\n"
+        "FROM builder AS runtime\n"
+        "RUN python -m pip uninstall -y --root-user-action=ignore pip setuptools wheel\n"
+        "RUN uv pip uninstall --system -q pip\n"
+    )
+    path = _context(tmp_path, dockerfile)
+    report = InputsReport()
+    assert dockerfile_requirements(path, report=report) == [(4, tmp_path / "requirements.txt")]
+
+
 @pytest.mark.parametrize(
     ("body", "error"),
     [
@@ -5670,6 +5685,15 @@ def test_cli_dockerfile_inputs_warns_about_a_project_script_after_the_install(tm
         (_INSTALL + "RUN uv sync --locked\n", ":5: `uv sync` isn't read"),
         (_INSTALL + "RUN uv run pytest\n", ":5: `uv run pytest` isn't read"),
         (_INSTALL + "RUN pip uninstall -y six\n", ":5: `pip uninstall`: only `install` is read of pip's"),
+        (_INSTALL + "RUN pip uninstall -y pip six\n", ":5: `pip uninstall`: only `install` is read of pip's"),
+        (
+            _INSTALL + "RUN uv pip uninstall --system six\n",
+            ":5: `uv pip uninstall`: only `install` is read of uv pip's",
+        ),
+        (
+            _INSTALL + "RUN pip uninstall -y -r requirements.txt\n",
+            ":5: `pip uninstall`: only `install` is read of pip's",
+        ),
         (_INSTALL + "RUN pip config set global.index-url https://example.test\n", ":5: `pip config`: only"),
         (
             _INSTALL + "RUN /opt/conda/bin/pip install -r requirements.txt\n",
