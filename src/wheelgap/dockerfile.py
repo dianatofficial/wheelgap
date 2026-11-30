@@ -208,14 +208,21 @@ class _LexError(Exception):
 class _ShellLexer:
     """BuildKit's shell.Lex (shell/lex.go) as the parser uses it: \\ as escape, SkipUnsetEnv, no variables set."""
 
-    def __init__(self, text: str, raw_quotes: bool, raw_escapes: bool) -> None:
+    def __init__(self, text: str, raw_quotes: bool, raw_escapes: bool, env: Mapping[str, str] | None = None) -> None:
         self.text = text.removeprefix("\ufeff")  # Go's text/scanner skips a leading byte order mark
         self.pos = 0
         self.raw_quotes = raw_quotes
         self.raw_escapes = raw_escapes
+        self.env = env
+        self.unknown = False
         # The word being built, as a list of non-empty strings so building it stays linear: like Go's wordsBuffer,
         # one buffer shared by nested _stop_on calls.
         self.buf: list[str] = []
+
+    def word(self) -> tuple[str, bool]:
+        """ProcessWord with `self.env`, returning (value, had_unknown_expansion)."""
+        self.unknown = False
+        return self._stop_on("", self.raw_escapes, False)[0], self.unknown
 
     def words(self) -> list[str]:
         """ProcessWords, raising _LexError where it returns an error."""
@@ -315,10 +322,17 @@ class _ShellLexer:
         raise _LexError(f"unexpected end of statement while looking for matching {quote}")
 
     def _dollar(self) -> str:
-        """processDollar. No variable is set, so the text comes back as written (but see ${x//a/b})."""
+        """processDollar. Without `env`, the text comes back as written (but see ${x//a/b}); with `env`, known $NAME
+        and ${NAME} expand and anything else sets `self.unknown`."""
         self._next()
         if self._peek() != "{":
-            return "$" + self._name()
+            name = self._name()
+            if self.env is not None:
+                if name in self.env:
+                    return self.env[name]
+                if name:
+                    self.unknown = True
+            return "$" + name
         self._next()
         ch = self._peek()
         if not ch:
@@ -328,22 +342,34 @@ class _ShellLexer:
         name = self._name()
         ch = self._next()
         if ch == "}":
+            if self.env is not None:
+                if name in self.env:
+                    return self.env[name]
+                self.unknown = True
             return "${" + name + "}"
         modifier = ch
         if ch == ":":
             ch = self._next()
             modifier += ch
-        if modifier == ch and ch == "/":
-            if self._peek() == "/":
-                self._next()  # ${x//a/b} comes back as ${x/a/b}
-            pattern = self._stop_on("/", True, True)[0]
-            return "${" + name + "/" + pattern + "/" + self._stop_on("}", True, False)[0] + "}"
-        if modifier != ch or (ch and ch in "+-?#%"):
-            raw = bool(ch) and ch in "#%"
-            if raw and modifier != ch:
+        saved_env, self.env = self.env, None
+        try:
+            if modifier == ch and ch == "/":
+                if self._peek() == "/":
+                    self._next()  # ${x//a/b} comes back as ${x/a/b}
+                pattern = self._stop_on("/", True, True)[0]
+                text = "${" + name + "/" + pattern + "/" + self._stop_on("}", True, False)[0] + "}"
+            elif modifier != ch or (ch and ch in "+-?#%"):
+                raw = bool(ch) and ch in "#%"
+                if raw and modifier != ch:
+                    raise _LexError(f"unsupported modifier ({modifier}) in substitution")
+                text = "${" + name + modifier + self._stop_on("}", raw, raw)[0] + "}"
+            else:
                 raise _LexError(f"unsupported modifier ({modifier}) in substitution")
-            return "${" + name + modifier + self._stop_on("}", raw, raw)[0] + "}"
-        raise _LexError(f"unsupported modifier ({modifier}) in substitution")
+        finally:
+            self.env = saved_env
+        if self.env is not None:
+            self.unknown = True
+        return text
 
     def _name(self) -> str:
         """processName: a variable name, a run of digits or one special parameter."""
@@ -2979,6 +3005,15 @@ def _expand_known(text: str, env: Mapping[str, str]) -> str:
     return _VAR_REF_RE.sub(lambda m: env.get(m.group(1) or m.group(2), m.group(0)), text)
 
 
+def _expand_word(text: str, env: Mapping[str, str]) -> tuple[str, bool] | None:
+    """`text` expanded as BuildKit expands an ENV/ARG value (outside single quotes) with `env`, returning
+    `(value, had_unknown_expansion)` or None when quoting or escapes can't be read."""
+    try:
+        return _ShellLexer(text, raw_quotes=False, raw_escapes=False, env=env).word()
+    except (_LexError, RecursionError):
+        return None
+
+
 _SHELL_RE = re.compile(
     r'\[\s*"(?:/bin/|/usr/bin/)?(?:sh|bash|dash|ash)"\s*,(?:\s*"(?:-[euxo]+|pipefail)"\s*,)*\s*"-[euxo]*c"\s*\]'
 )
@@ -3436,11 +3471,13 @@ class _RunReader:
         image_path = self.path  # a RUN is a shell of its own: what it does to PATH ends with it
         groups = self._and_or_lists(commands)
         pytorch = _pytorch_requirements(args)
-        expanded = [m.group(1) for m in _EXPANSION_ASSIGN_RE.finditer(rest)] + [
+        arithmetic = [
             m.group(1)
             for inner in _ARITHMETIC_RE.finditer(rest)
             for m in _ARITHMETIC_ASSIGN_RE.finditer(inner.group(1))
         ]
+        arithmetic_uv = frozenset(name for name in arithmetic if name in _UV_VALUES)
+        expanded = [m.group(1) for m in _EXPANSION_ASSIGN_RE.finditer(rest)] + arithmetic
         for name in expanded:
             if name.startswith("UV_"):
                 uv_settings.add(name)
@@ -3685,6 +3722,10 @@ class _RunReader:
                         problem
                         for name, seen in sees.items()
                         if _uv_reads(name, detail) and (problem := _uv_value_problem(name, seen)) is not None
+                    ] + [
+                        f"$((…)) assigns {name}, which uv may refuse"
+                        for name in arithmetic_uv
+                        if _uv_reads(name, detail)
                     ]
                 if detail.sync and no_downloads:
                     detail.no_python_downloads = True
@@ -4436,15 +4477,15 @@ def _key_has_variable(keyword: str, args: str) -> bool:
     return any("$" in word.partition("=")[0] for word in raw)
 
 
-def _written_value(args: str, name: str) -> str | None:
-    """The value an ENV gives `name`, as written (variables not expanded), or None if wheelgap can't tell."""
+def _written_value(args: str, name: str, keyword: str = "ENV") -> str | None:
+    """The value an ENV or ARG gives `name`, as written (quotes and variables kept), or None if wheelgap can't tell."""
     try:
-        words = _ShellLexer(args, raw_quotes=False, raw_escapes=False).words()
+        words = _ShellLexer(args, raw_quotes=True, raw_escapes=True).words()
     except (_LexError, RecursionError):
         return None
-    if words and "=" not in words[0]:
+    if keyword == "ENV" and words and "=" not in words[0]:
         return " ".join(words[1:]) if words[0] == name and len(words) > 1 else None
-    return next((word.partition("=")[2] for word in words if word.startswith(f"{name}=")), None)
+    return next((word.partition("=")[2] for word in words if word.partition("=")[0] == name), None)
 
 
 def _not_newest(text: str) -> bool:
@@ -5622,9 +5663,10 @@ def _dockerfile_requirements(
                 if "PATH" in args:
                     # `ENV PATH "$PATH:/root/go/bin"`: the legacy form with quotes, still split as written.
                     written = _written_value(args, "PATH") if keyword == "ENV" else None
+                    expanded_path = _expand_word(written, before) if written is not None else None
                     reader.path = (
-                        reader._path_entry(_expand_known(written, before), f"ENV PATH on line {number}")
-                        if written is not None
+                        reader._path_entry(expanded_path[0], f"ENV PATH on line {number}")
+                        if expanded_path is not None
                         else ("unknown", f"the {keyword} on line {number} may change PATH")
                     )
                 continue
@@ -5673,36 +5715,44 @@ def _dockerfile_requirements(
                 # A value written with a variable (`ENV UV_NO_CACHE=$MODE`, `ARG M2=${MODE}`), as each reading of
                 # `assumed` expands it. An ARG's legacy-looking `ARG A B=…` form isn't split here.
                 written = (
-                    _written_value(args, name)
+                    _written_value(args, name, keyword)
                     if own_value is None and (keyword == "ENV" or "=" in args.split(None, 1)[0])
                     else None
                 )
                 if written is not None:
                     for world, world_before in zip(assumed, assumed_before, strict=True):
-                        if "$" not in (reading := _expand_known(written, {**world_before, **before})):
-                            world[name] = reading
+                        if (res := _expand_word(written, {**world_before, **before})) is not None and not res[1]:
+                            world[name] = res[0]
                 if name == "UV_PYTHON_DOWNLOADS":
                     downloads = value
                     if downloads is None and keyword == "ENV" and name not in reader.ambiguous:
                         written = _written_value(args, name)
-                        expanded = _expand_known(written, before) if written is not None else None
-                        downloads = None if expanded is None or "$" in expanded else expanded
+                        res = _expand_word(written, before) if written is not None else None
+                        downloads = res[0] if res is not None and not res[1] else None
                     downloads_off_env = downloads is None or downloads.lower() not in _UV_DOWNLOADS_ON
                 if name == "PATH":
                     written = _written_value(args, name) if keyword == "ENV" else None
+                    res = _expand_word(written, before) if written is not None else None
                     reader.path = (
-                        reader._path_entry(_expand_known(written, before), f"ENV PATH on line {number}")
-                        if written is not None
+                        reader._path_entry(res[0], f"ENV PATH on line {number}")
+                        if res is not None
                         else ("unknown", f"the {keyword} on line {number} sets PATH")
                     )
                 if name in _PYTHON_PATH_VARIABLES or name in _CONFIG_VARIABLES:
-                    written = _written_value(args, name) if keyword == "ENV" else value
-                    written = _expand_known(written, before) if written is not None else None
+                    had_unknown = False
+                    if keyword == "ENV":
+                        raw_written = _written_value(args, name)
+                        res = _expand_word(raw_written, before) if raw_written is not None else None
+                        written = res[0] if res is not None else None
+                        had_unknown = res is not None and res[1]
+                    else:
+                        written = _expand_known(value, before) if value is not None else None
+                        had_unknown = written is not None and "$" in written
                     if name in _STARTUP_PATH_VARIABLES:
                         # Its entries as written, for _python_path_problem: `$NAME` left as written is its own unset
                         # value, which BuildKit expands to "" (an empty entry: the working folder); any other `$` or
                         # a value that can't be read is unknown.
-                        own = (f"${name}", f"${{{name}}}")
+                        own = (f"${name}", f"${{{name}}}") if had_unknown else ()
                         prior = startup_env.get(name, (0, []))[1]  # [] when never set: `$NAME` is then ""
                         entries = (
                             None
@@ -5758,9 +5808,14 @@ def _dockerfile_requirements(
                     # `ENV UV_LINK_MODE=$UV_LINK_MODE` passes an ARG on: check the value it expands to. After an ENV
                     # of the same name, an ARG's own value may be the one a RUN sees, so it is checked too.
                     seen = own_value
-                    if keyword == "ENV" and seen is None and (written := _written_value(args, name)) is not None:
-                        expanded = _expand_known(written, before)
-                        seen = None if "$" in expanded else expanded
+                    if (
+                        seen is None
+                        and (keyword == "ENV" or "=" in args.split(None, 1)[0])
+                        and (written := _written_value(args, name, keyword)) is not None
+                        and (res := _expand_word(written, before)) is not None
+                        and not res[1]
+                    ):
+                        seen = res[0]
                     # A value made from an ARG with no value is also checked under each reading of `assumed`, but
                     # only to refuse it: the base image may set that name (BuildKit then expands the image's value),
                     # so a reading never counts as known and never replaces a refused value.
@@ -5768,6 +5823,14 @@ def _dockerfile_requirements(
                     problems = (_uv_value_problem(name, reading) for reading in readings)
                     if (problem := next((p for p in problems if p is not None), None)) is not None:
                         uv_value_errors[name] = f"line {number}: {keyword} {problem}"
+                    elif seen is None and not any(name in world for world in assumed):
+                        # A name nothing in the stage declares or unreadable quoting may expand to "" or a value uv
+                        # refuses. Keep an earlier explicit refusal on the same setting.
+                        uv_value_errors.setdefault(
+                            name,
+                            f"line {number}: {keyword} {name} is set to a value wheelgap can't read, "
+                            "which uv may refuse",
+                        )
                     elif seen is not None and name not in reader.ambiguous:
                         uv_value_errors.pop(name, None)  # a later value uv takes replaces the refused one
                     # An unknown value keeps an earlier refusal: it may be that value passed on.
