@@ -6016,6 +6016,11 @@ def test_dockerfile_requirements_reads_pip_installs_whatever_the_uv_settings(tmp
         (f"ENV UV_HTTP_TIMEOUT=30s\nARG MODE\nENV M2=$MODE\nENV UV_HTTP_TIMEOUT=$M2\nRUN {_UV_PIP}\n", ":5: ENV UV_"),
         (f"ENV UV_LINK_MODE=bogus\nARG MODE\nENV UV_LINK_MODE=copy$MODE\nRUN {_UV_PIP}\n", ":5: ENV UV_LINK_MODE=bo"),
         (f"ARG MODE=1\nARG MODE\nENV UV_NO_CACHE=$MODE\nRUN {_UV_PIP}\n", None),  # the first value stays
+        # A value built from a name nothing in the stage declares may be "" or anything the image sets (#880): through
+        # an ARG, and in an ARG of the setting itself.
+        (f"ARG LM=$OTHER\nENV UV_LINK_MODE=$LM\nRUN {_UV_PIP}\n", ":6: ENV UV_LINK_MODE"),
+        (f"ARG UV_LINK_MODE=$MODE\nRUN {_UV_PIP}\n", ":5: ARG UV_LINK_MODE"),
+        (f"ARG MODE=copy\nARG UV_LINK_MODE=$MODE\nRUN {_UV_PIP}\n", None),
         # A prefix before a special builtin stays set only in a POSIX shell: not in bash, or after `command`.
         (f"ENV UV_LINK_MODE=bogus\nRUN UV_LINK_MODE=copy : && {_UV_PIP}\n", None),
         (f"{_BASH}ENV UV_LINK_MODE=bogus\nRUN UV_LINK_MODE=copy : && {_UV_PIP}\n", ":6: ENV UV_LINK_MODE=bogus is not"),
