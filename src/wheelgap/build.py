@@ -167,7 +167,7 @@ class SystemPackages:
     requirements prove the build needs (describe's needs: RUST, CMAKE, COMPILER). Only what's proven, so "at least":
     a library the build links to (BLAS, OpenSSL) isn't in [build-system] requires, and isn't named."""
 
-    distro: str  # "Alpine" for musl targets, "Fedora or RHEL" for dnf glibc versions, "Debian or Ubuntu" otherwise
+    distro: str  # "Alpine" (musl), "RHEL or Amazon Linux" (their glibc floors) or "Debian or Ubuntu" (other glibc)
     command: str  # "apk add --no-cache build-base": it runs as it stands in a fresh image
     packages: tuple[str, ...]
     needs: tuple[str, ...]  # RUST, CMAKE, COMPILER, in that order
@@ -175,8 +175,11 @@ class SystemPackages:
     distro_python: tuple[str, ...] = ()
 
 
-# glibc floors mapped to Fedora / RHEL / Rocky / Alma / Amazon Linux 2023 (dnf) rather than Debian or Ubuntu (apt).
-DNF_GLIBC = frozenset({(2, 28), (2, 34)})
+# glibc floors read as RHEL 8 / RHEL 9 and their rebuilds (Rocky, Alma) or Amazon Linux 2023 (dnf), rather than Debian
+# or Ubuntu (apt), with each one's own python3 (3.6, 3.9). A guess from the floor alone: Debian 10 is 2.28 too. Only on
+# the arches those distros ship, so an armv7l or i686 target at 2.28 (Raspberry Pi OS buster) keeps apt.
+DNF_GLIBC = {(2, 28): (3, 6), (2, 34): (3, 9)}
+DNF_ARCHES = frozenset({"linux-x86_64", "linux-aarch64", "linux-ppc64le", "linux-s390x"})
 PYTHON_HEADERS = ("python3-dev",)  # the same name on Alpine, Debian and Ubuntu
 
 # By distro family: (distro, install command, the packages for each need, python headers package).
@@ -191,7 +194,7 @@ _SYSTEM: dict[str, tuple[str, str, dict[str, tuple[str, ...]], tuple[str, ...]]]
         PYTHON_HEADERS,
     ),
     "dnf": (
-        "Fedora or RHEL",
+        "RHEL or Amazon Linux",
         "dnf install -y",
         {
             COMPILER: ("gcc", "gcc-c++", "make"),
@@ -209,13 +212,23 @@ _SYSTEM: dict[str, tuple[str, str, dict[str, tuple[str, ...]], tuple[str, ...]]]
 }
 
 
+def _dnf_python_headers(target: Target) -> str:
+    """The Python headers for the target's Python on RHEL or Amazon Linux: python3-devel only for the distro's default
+    python3; another Python it ships has its own (python3.12-devel, and RHEL 8's python38-devel and python39-devel)."""
+    if (target.major, target.minor) == DNF_GLIBC[target.glibc]:
+        return "python3-devel"
+    if target.glibc == (2, 28) and (target.major, target.minor) in ((3, 8), (3, 9)):
+        return f"python{target.major}{target.minor}-devel"
+    return f"python{target.major}.{target.minor}-devel"
+
+
 def system_packages(info: BuildInfo, target: Target) -> SystemPackages | None:
     """What to install on `target`'s distro to build the release from source, or None: not a Linux target, or no
     requirement (whose marker holds on the target) proves a need. A pure backend proves none."""
     if target.platform.startswith("musl-"):
         family = "musl"
     elif target.platform.startswith("linux-"):
-        family = "dnf" if target.glibc in DNF_GLIBC else "glibc"
+        family = "dnf" if target.glibc in DNF_GLIBC and target.platform in DNF_ARCHES else "glibc"
     else:
         return None
     distro, command, by_need, distro_python = _SYSTEM[family]
@@ -224,6 +237,8 @@ def system_packages(info: BuildInfo, target: Target) -> SystemPackages | None:
     if not needs:
         return None
     packages = tuple(dict.fromkeys(p for need in needs for p in by_need[need]))
+    if family == "dnf":
+        distro_python = (_dnf_python_headers(target),)
     # Always the headers: a Rust build can compile C through cffi as well (cryptography requires maturin and cffi,
     # and its install docs list python3-dev / python3-devel), and which ones don't isn't proven. Extra for PyO3 alone.
     return SystemPackages(distro, f"{command} {' '.join(packages)}", packages, needs, distro_python)

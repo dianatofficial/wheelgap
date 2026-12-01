@@ -3106,11 +3106,11 @@ def test_explain_install_failure_build_packages_rhel_dnf(fake_pypi, fake_files, 
     (pkg,) = result["structuredContent"]["packages"]
     assert pkg["build_packages"] == {
         "3.13 linux-x86_64": {
-            "distro": "Fedora or RHEL",
+            "distro": "RHEL or Amazon Linux",
             "command": "dnf install -y gcc gcc-c++ make",
             "packages": ["gcc", "gcc-c++", "make"],
             "needs": ["a C/C++ compiler"],
-            "distro_python": ["python3-devel"],
+            "distro_python": ["python3.13-devel"],
         },
         "3.13 musl-armv7l": {
             "distro": "Alpine",

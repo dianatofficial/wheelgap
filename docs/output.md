@@ -236,13 +236,16 @@ rpds-py 0.27.0 on musl-armv7l: ● source
       to build it from source on musl-armv7l, it needs at least a C/C++ compiler: apk add --no-cache build-base on Alpine (and python3-dev with the distro's own Python); these are build tools only: libraries the package links against (e.g. libxml2 and libxslt for lxml) aren't named
   ```
 
-  `musl-*` targets get Alpine's `apk add --no-cache` (`build-base`, `cmake`, `cargo`), `linux-*` targets with glibc
-  2.28 or 2.34 (`--distro rhel-8`, `rhel-9`, `rocky-*`, `alma-*`, `amazonlinux-2023`, or `--glibc 2.28`/`2.34`) get
-  Fedora and RHEL's `dnf install -y` (`gcc`, `gcc-c++`, `make`, `cmake`, `cargo`), and other `linux-*` targets get
-  Debian's and Ubuntu's `apt-get update && apt-get install -y` (`build-essential`, `cmake`, `cargo`), so the command
-  runs as it stands in a fresh image such as `python:3.13-slim`, which has no apt package lists. The `python:*` images
-  already have the Python headers; the distro's own Python needs `python3-dev` (`python3-devel` on Fedora and RHEL),
-  which is named for a Rust build too, since one can compile C through cffi as well (cryptography does). A distro's
+  `musl-*` targets get Alpine's `apk add --no-cache` (`build-base`, `cmake`, `cargo`). x86_64, aarch64, ppc64le and
+  s390x `linux-*` targets at glibc 2.28 or 2.34 (`--distro rhel-8`, `rhel-9`, `rocky-8`/`9`, `alma-8`/`9`,
+  `amazonlinux-2023`, or `--glibc 2.28`/`2.34`) get RHEL's and Amazon Linux's `dnf install -y` (`gcc`, `gcc-c++`,
+  `make`, `cmake`, `cargo`; the `-minimal` images have `microdnf` instead). That's a guess from the glibc floor, so a
+  Debian 10 target at 2.28 gets it too. Other `linux-*` targets get Debian's and Ubuntu's `apt-get update && apt-get
+  install -y` (`build-essential`, `cmake`, `cargo`), so the command runs as it stands in a fresh image such as
+  `python:3.13-slim`, which has no apt package lists. The `python:*` images already have the Python headers; the
+  distro's own Python needs `python3-dev` (on RHEL and Amazon Linux, `python3-devel` for the default python3 and the
+  target Python's own package, such as `python3.12-devel`, otherwise), which is named for a Rust build too, since
+  one can compile C through cffi as well (cryptography does). A distro's
   Rust can be older than a crate needs, so a Rust build also names [rustup](https://rustup.rs). It's "at least": these
   are build tools only, and a library the build links to (libxml2 and libxslt for lxml, BLAS, OpenSSL, libffi) isn't
   in `[build-system]` and isn't named. Nor is the distro's own build of the package (`apk add py3-numpy`) suggested,

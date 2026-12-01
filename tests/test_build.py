@@ -1333,14 +1333,41 @@ def test_system_packages(requires, backend, targets, command):
         (*CRYPTOGRAPHY_44, RHEL8, f"{DNF} cargo"),
     ],
 )
-def test_system_packages_dnf_for_rhel_and_fedora(requires, backend, targets, command):
+def test_system_packages_dnf_for_rhel_and_amazon_linux(requires, backend, targets, command):
     (target,) = targets
     found = build.system_packages(info(requires, backend), target)
     assert found is not None
-    assert (found.distro, found.command, found.distro_python) == ("Fedora or RHEL", command, ("python3-devel",))
+    assert found.distro == "RHEL or Amazon Linux"
+    assert (found.command, found.distro_python) == (command, ("python3.13-devel",))
 
 
-@pytest.mark.parametrize("glibc", ["2.26", "2.31", "2.35", "2.36", "2.39", "2.41"])
+@pytest.mark.parametrize(
+    ("python", "glibc", "headers"),
+    [
+        ("3.6", "2.28", "python3-devel"),  # RHEL 8's python3
+        ("3.9", "2.28", "python39-devel"),
+        ("3.12", "2.28", "python3.12-devel"),
+        ("3.9", "2.34", "python3-devel"),  # RHEL 9's and Amazon Linux 2023's python3
+        ("3.12", "2.34", "python3.12-devel"),
+    ],
+)
+def test_system_packages_dnf_names_the_target_pythons_headers(python, glibc, headers):
+    (target,) = build_targets([python], ["linux-aarch64"], glibc=glibc)
+    found = build.system_packages(info(["cython"], None), target)
+    assert found is not None
+    assert (found.distro, found.distro_python) == ("RHEL or Amazon Linux", (headers,))
+
+
+@pytest.mark.parametrize("platform", ["linux-armv7l", "linux-i686", "linux-riscv64"])
+def test_system_packages_keeps_apt_at_2_28_on_arches_rhel_doesnt_ship(platform):
+    # glibc 2.28 there is Debian 10 or Raspberry Pi OS buster, not RHEL 8.
+    (target,) = build_targets(["3.13"], [platform], glibc="2.28")
+    found = build.system_packages(info(["cython"], None), target)
+    assert found is not None
+    assert (found.distro, found.command) == ("Debian or Ubuntu", f"{APT} build-essential")
+
+
+@pytest.mark.parametrize("glibc", ["2.31", "2.35", "2.36", "2.39", "2.41"])
 def test_system_packages_keeps_apt_for_debian_ubuntu_glibc(glibc):
     (target,) = build_targets(["3.13"], ["linux-x86_64"], glibc=glibc)
     found = build.system_packages(info(["cython"], None), target)
@@ -1447,25 +1474,25 @@ def test_fix_names_dnf_packages_on_rhel(capsys, tmp_path, fake_pypi, fake_files)
     _, out, _ = run(capsys, lock, *args)
     assert (
         "    to build it from source on linux-x86_64, it needs at least a C/C++ compiler: dnf install -y gcc "
-        f"gcc-c++ make on Fedora or RHEL (and python3-devel with the distro's own Python); {TOOLS_ONLY}"
+        f"gcc-c++ make on RHEL or Amazon Linux (and python3.13-devel with the distro's own Python); {TOOLS_ONLY}"
     ) in out
     assert f"to build it from source on musl-x86_64, it needs at least a C/C++ compiler: {APK} build-base" in out
 
     _, out, _ = run(capsys, lock, *args, "--json")
     fixes = json.loads(out)["packages"][0]["fix"]
     assert fixes["linux-x86_64"]["build_packages"] == {
-        "distro": "Fedora or RHEL",
+        "distro": "RHEL or Amazon Linux",
         "command": "dnf install -y gcc gcc-c++ make",
         "packages": ["gcc", "gcc-c++", "make"],
         "needs": ["a C/C++ compiler"],
-        "distro_python": ["python3-devel"],
+        "distro_python": ["python3.13-devel"],
     }
     assert fixes["musl-x86_64"]["build_packages"]["distro"] == "Alpine"
 
     _, out, _ = run(capsys, lock, *args, "--markdown")
     assert (
         f"to build it from source on linux-x86_64, it needs at least a C/C++ compiler: `{DNF} gcc gcc-c++ make` "
-        f"on Fedora or RHEL (and `python3-devel` with the distro's own Python); {TOOLS_ONLY}"
+        f"on RHEL or Amazon Linux (and `python3.13-devel` with the distro's own Python); {TOOLS_ONLY}"
     ) in out
 
 
