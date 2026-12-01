@@ -777,7 +777,8 @@ build that works there can still need setup on your machine. Nothing the lab bui
 With `--explain`, also say what each `source` build needs (`build needs: at least a Rust toolchain
 (maturin<2.0,>=1.9)`), from the `[build-system]` table of the sdist's `pyproject.toml`. With `--fix`, also say which
 distro packages to install to build a gap with no fix on a Linux target (`apk add --no-cache build-base` on Alpine,
-`apt-get update && apt-get install -y build-essential` on Debian or Ubuntu); only those gaps' sdists are read then.
+`apt-get update && apt-get install -y build-essential` on Debian or Ubuntu, `dnf install -y gcc gcc-c++ make` on Fedora
+or RHEL with glibc 2.28 or 2.34); only those gaps' sdists are read then.
 It downloads sdists, so it's
 opt-in, and only for packages that pass [the PyPI-origin rule](how-it-works.md#pypi-origin); it's off with `--offline`,
 `--index-url`, `WHEELGAP_INDEX_URL` or a pip or uv index setting in the environment. `build-info = true` in

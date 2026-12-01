@@ -3088,6 +3088,40 @@ def test_explain_install_failure_build_packages(fake_pypi, fake_files, tmp_path)
     assert bad["isError"] is True
 
 
+def test_explain_install_failure_build_packages_rhel_dnf(fake_pypi, fake_files, tmp_path):
+    pyproject = b'[build-system]\nrequires = ["meson-python", "cython"]\nbuild-backend = "mesonpy"\n'
+    path = tmp_path / "nowheels-0.9.tar.gz"
+    with tarfile.open(path, "w:gz") as tar:
+        entry = tarfile.TarInfo("nowheels-0.9/pyproject.toml")
+        entry.size = len(pyproject)
+        tar.addfile(entry, io.BytesIO(pyproject))
+    fake_files.files["nowheels-0.9.tar.gz"] = path.read_bytes()
+    result = explain_failure(
+        log=install_log("uv-ansi.log"),
+        python="3.13",
+        targets=["linux-x86_64", "musl-armv7l"],
+        glibc="2.28",
+        build_info=True,
+    )
+    (pkg,) = result["structuredContent"]["packages"]
+    assert pkg["build_packages"] == {
+        "3.13 linux-x86_64": {
+            "distro": "Fedora or RHEL",
+            "command": "dnf install -y gcc gcc-c++ make",
+            "packages": ["gcc", "gcc-c++", "make"],
+            "needs": ["a C/C++ compiler"],
+            "distro_python": ["python3-devel"],
+        },
+        "3.13 musl-armv7l": {
+            "distro": "Alpine",
+            "command": "apk add --no-cache build-base",
+            "packages": ["build-base"],
+            "needs": ["a C/C++ compiler"],
+            "distro_python": ["python3-dev"],
+        },
+    }
+
+
 def test_explain_install_failure_build_packages_says_why_another_index_gives_none(fake_pypi, fake_files, monkeypatch):
     # A mirror may hold private names whose PyPI namesake is another package: no sdist is read, and a note says so
     # instead of an empty build_packages with no reason.

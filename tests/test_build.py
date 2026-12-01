@@ -1281,6 +1281,9 @@ MUSL = build_targets(["3.13"], ["musl-armv7l"])
 
 APT = "apt-get update && apt-get install -y"  # python:3.X-slim has no apt lists, and without -y apt-get asks
 APK = "apk add --no-cache"
+DNF = "dnf install -y"
+RHEL8 = build_targets(["3.13"], ["linux-x86_64"], glibc="2.28")
+RHEL9 = build_targets(["3.13"], ["linux-x86_64"], glibc="2.34")
 # cryptography's real [build-system] (44.0.0, and 3.4.8 before maturin): Rust, and C through cffi too, so its install
 # docs list python3-dev for Alpine and Debian.
 CRYPTOGRAPHY_44 = (
@@ -1318,6 +1321,42 @@ def test_system_packages(requires, backend, targets, command):
     # Always the Python headers: a Rust build may compile C through cffi too (cryptography), and they do no harm.
     assert (found.command, found.distro_python) == (command, ("python3-dev",))
     assert found.command == (APK if target.platform.startswith("musl-") else APT) + " " + " ".join(found.packages)
+
+
+@pytest.mark.parametrize(
+    ("requires", "backend", "targets", "command"),
+    [
+        (["meson-python", "cython"], None, RHEL8, f"{DNF} gcc gcc-c++ make"),
+        (["scikit-build-core"], None, RHEL9, f"{DNF} cmake gcc gcc-c++ make"),
+        (["maturin>=1,<2"], None, RHEL8, f"{DNF} cargo"),
+        (["maturin", "cmake"], None, RHEL9, f"{DNF} cargo cmake gcc gcc-c++ make"),
+        (*CRYPTOGRAPHY_44, RHEL8, f"{DNF} cargo"),
+    ],
+)
+def test_system_packages_dnf_for_rhel_and_fedora(requires, backend, targets, command):
+    (target,) = targets
+    found = build.system_packages(info(requires, backend), target)
+    assert found is not None
+    assert (found.distro, found.command, found.distro_python) == ("Fedora or RHEL", command, ("python3-devel",))
+
+
+@pytest.mark.parametrize("glibc", ["2.26", "2.31", "2.35", "2.36", "2.39", "2.41"])
+def test_system_packages_keeps_apt_for_debian_ubuntu_glibc(glibc):
+    (target,) = build_targets(["3.13"], ["linux-x86_64"], glibc=glibc)
+    found = build.system_packages(info(["cython"], None), target)
+    assert found is not None
+    assert (found.distro, found.command, found.distro_python) == (
+        "Debian or Ubuntu",
+        f"{APT} build-essential",
+        ("python3-dev",),
+    )
+
+
+def test_system_packages_keeps_apk_for_musl_when_glibc_is_dnf():
+    (target,) = build_targets(["3.13"], ["musl-x86_64"], glibc="2.28")
+    found = build.system_packages(info(["cython"], None), target)
+    assert found is not None
+    assert (found.distro, found.command, found.distro_python) == ("Alpine", f"{APK} build-base", ("python3-dev",))
 
 
 def test_system_packages_for_cryptography():
@@ -1396,6 +1435,37 @@ def test_fix_build_packages_with_a_compiler(capsys, tmp_path, fake_pypi, fake_fi
     assert (
         "    to build it from source on musl-x86_64, it needs at least a C/C++ compiler: apk add --no-cache "
         f"build-base on Alpine ({HEADERS}); {TOOLS_ONLY}"
+    ) in out
+
+
+def test_fix_names_dnf_packages_on_rhel(capsys, tmp_path, fake_pypi, fake_files):
+    pyproject = b'[build-system]\nrequires = ["setuptools", "cython>=3"]\nbuild-backend = "setuptools.build_meta"\n'
+    fake_files.files["nowheels-0.9.tar.gz"] = nowheels_sdist(tmp_path, pyproject)
+    lock = uv_lock(tmp_path)
+    args = (*FIX_TARGETS, "--distro", "rhel-8", "--build-info")
+
+    _, out, _ = run(capsys, lock, *args)
+    assert (
+        "    to build it from source on linux-x86_64, it needs at least a C/C++ compiler: dnf install -y gcc "
+        f"gcc-c++ make on Fedora or RHEL (and python3-devel with the distro's own Python); {TOOLS_ONLY}"
+    ) in out
+    assert f"to build it from source on musl-x86_64, it needs at least a C/C++ compiler: {APK} build-base" in out
+
+    _, out, _ = run(capsys, lock, *args, "--json")
+    fixes = json.loads(out)["packages"][0]["fix"]
+    assert fixes["linux-x86_64"]["build_packages"] == {
+        "distro": "Fedora or RHEL",
+        "command": "dnf install -y gcc gcc-c++ make",
+        "packages": ["gcc", "gcc-c++", "make"],
+        "needs": ["a C/C++ compiler"],
+        "distro_python": ["python3-devel"],
+    }
+    assert fixes["musl-x86_64"]["build_packages"]["distro"] == "Alpine"
+
+    _, out, _ = run(capsys, lock, *args, "--markdown")
+    assert (
+        f"to build it from source on linux-x86_64, it needs at least a C/C++ compiler: `{DNF} gcc gcc-c++ make` "
+        f"on Fedora or RHEL (and `python3-devel` with the distro's own Python); {TOOLS_ONLY}"
     ) in out
 
 
