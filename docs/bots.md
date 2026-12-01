@@ -39,9 +39,9 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - uses: wheelgap/wheelgap@v0.15.0
+      - uses: wheelgap/wheelgap@v0.16.0
         with:
-          args: uv.lock -p 3.13 -t linux-x86_64,linux-aarch64,win-arm64
+          args: uv.lock -t linux-x86_64,linux-aarch64,win-arm64  # Python from .python-version; no such file? add -p 3.13
           compare-to: base
           comment: true
 ```

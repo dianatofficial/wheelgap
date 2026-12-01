@@ -17,7 +17,7 @@ Point it at your lockfile and the platforms you ship to (ARM servers, Alpine ima
 
 ```console
 $ uvx wheelgap@latest requirements.txt -p 3.15 -t linux-x86_64,win-amd64 --fix
-wheelgap 0.15.0 · requirements.txt · 3 packages · Python 3.15
+wheelgap 0.16.0 · requirements.txt · 3 packages · Python 3.15
 
 package     version  linux-x86_64  win-amd64
 markupsafe  3.0.2    ● source      ● source
@@ -199,14 +199,16 @@ jobs:
         with:
           fetch-depth: 0  # the base branch's lockfile is read from git
           persist-credentials: false
-      - uses: wheelgap/wheelgap@v0.15.0
+      - uses: wheelgap/wheelgap@v0.16.0
         with:
-          args: uv.lock -p 3.13 -t linux-x86_64,linux-aarch64  # your lockfile, Pythons and platforms
+          args: uv.lock -t linux-x86_64,linux-aarch64  # Python from .python-version; no such file? add -p 3.13
           compare-to: base  # fail only on gaps this pull request adds or makes worse
           comment: true  # one comment when something got worse, edited on later pushes
 ```
 
-A pull request fails only when it adds a package with a gap or makes one worse (a wheel that becomes a source build), for example a dependency bump that drops ARM wheels. Gaps your main branch already has don't fail anything, so there's nothing to `--ignore`: only the new or worse ones are listed on the run's summary page, and `comment: true` posts them on the pull request once, then edits that comment ([details and permissions](https://wheelgap.github.io/wheelgap/ci/#compare-to)). A pull request that changes nothing it checks passes with no comment. For a summary-only gate, drop `comment: true` and `pull-requests: write`. That's a low-noise gate for Renovate and Dependabot bumps: it fails only on a new or worse gap, and its one comment, edited on each push, gives each gap's fix as `--fix` would (the upgrade that has the wheel and what to run, else an unofficial gap wheel), then says resolved once a push fixes it ([the gate](https://wheelgap.github.io/wheelgap/ci/#pr-gate)).
+The Python comes from your project: a `.python-version` beside the lockfile, or `python` in `[tool.wheelgap]`. With a Dockerfile, use `args: uv.lock --dockerfile Dockerfile` instead, which takes the Python and platform from its base image. Either way, a pull request that only bumps the Python or the base image is checked on the new one. With neither, the step stops and says so. `-p 3.13` works too, but then a Python bump isn't seen.
+
+A pull request fails only when it adds a package with a gap or makes one worse (a wheel that becomes a source build), for example a dependency bump that drops ARM wheels, or a move to a Python they have no wheel for. Gaps your main branch already has don't fail anything, so there's nothing to `--ignore`: only the new or worse ones are listed on the run's summary page, and `comment: true` posts them on the pull request once, then edits that comment ([details and permissions](https://wheelgap.github.io/wheelgap/ci/#compare-to)). A pull request that changes nothing it checks passes with no comment. For a summary-only gate, drop `comment: true` and `pull-requests: write`. That's a low-noise gate for Renovate and Dependabot bumps: it fails only on a new or worse gap, and its one comment, edited on each push, gives each gap's fix as `--fix` would (the upgrade that has the wheel and what to run, else an unofficial gap wheel), then says resolved once a push fixes it ([the gate](https://wheelgap.github.io/wheelgap/ci/#pr-gate)).
 
 To check the whole lockfile instead, leave out `compare-to` and `comment` (and add `push` to `on:` to check your main branch too): the job then fails on every gap on a target you ship, and the gap table goes to the summary page (set `summary: false` to turn that off). For a release workflow, `dist: dist` runs `--dist` on the files about to be uploaded and fails when the release drops a platform's wheels. [CI](https://wheelgap.github.io/wheelgap/ci/) covers the Action, `--markdown`, `--junit`, `--sarif` and `--gitlab-code-quality` for GitLab merge request findings.
 
@@ -215,7 +217,7 @@ To check the whole lockfile instead, leave out `compare-to` and `comment` (and a
 ```yaml
 repos:
   - repo: https://github.com/wheelgap/wheelgap
-    rev: v0.15.0
+    rev: v0.16.0
     hooks:
       - id: wheelgap
 ```
