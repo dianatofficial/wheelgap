@@ -65,6 +65,8 @@ class BuildInfo:
     backend: str | None  # None: pip uses setuptools' legacy backend
     backend_path: bool  # an in-tree backend
     build_script: bool  # [tool.poetry] build: a script poetry-core runs, which may compile
+    has_pyproject: bool = True  # False when no usable [build-system] table was present
+    no_compiled_files: bool | None = None  # True only after a clean sdist pass with no compiled files/scripts
 
 
 def parse(pyproject: dict | None) -> dict | None:
@@ -102,7 +104,14 @@ def _info(answer: dict | None) -> BuildInfo | None:
         requires = tuple(Requirement(text) for text in answer["requires"])
     except InvalidRequirement:
         return None
-    return BuildInfo(requires, backend, answer["backend_path"], answer["build_script"])
+    return BuildInfo(
+        requires,
+        backend,
+        answer["backend_path"],
+        answer["build_script"],
+        answer.get("has_pyproject", True),
+        answer.get("no_compiled_files"),
+    )
 
 
 SHOWN = 50  # requirements shown at most, then "and N more"
@@ -136,6 +145,14 @@ def _pure(info: BuildInfo, requires: list[Requirement]) -> bool:
     if not providers or info.backend_path or (info.backend == POETRY and info.build_script):
         return False
     return any(canonicalize_name(r.name) in providers and not r.url for r in requires)
+
+
+def no_compiled_files(info: BuildInfo, targets: list[Target]) -> bool:
+    """Whether a clean sdist pass saw no compiled-language files or extension-building `setup.py`, and its build
+    table doesn't invoke an in-tree backend, a build script, or a compiler requirement for `targets`."""
+    if info.no_compiled_files is not True or info.backend_path or info.build_script:
+        return False
+    return not any(canonicalize_name(r.name) in NEEDS for r in requires_for(info, targets))
 
 
 def describe(info: BuildInfo, targets: list[Target]) -> str | None:
@@ -355,8 +372,20 @@ def lookup(
             url, sha256 = _locate(release, sdist, phase)
             if url is None:
                 return None
-        pyproject, verified = pypi.fetch_sdist_pyproject(url, sha256, phase.deadline, phase.timeout())
+        pyproject, sdist_pure, verified = pypi.fetch_sdist_inspect(url, sha256, phase.deadline, phase.timeout())
         answer = parse(pyproject)
+        if answer is not None:
+            if sdist_pure is not None:
+                answer["no_compiled_files"] = sdist_pure
+        elif sdist_pure is True and (not isinstance(pyproject, dict) or "build-system" not in pyproject):
+            answer = {
+                "requires": [],
+                "backend": None,
+                "backend_path": False,
+                "build_script": False,
+                "has_pyproject": False,
+                "no_compiled_files": True,
+            }
     except pypi.SdistRefused as e:
         answer, verified = None, e.verified
     except pypi.DeadlineExceeded:

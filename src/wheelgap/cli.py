@@ -26,7 +26,7 @@ from . import notes as tracker
 from . import suggest as release_suggest
 from .api import explain_issues_urls, running_python
 from .badge import write_badge
-from .build import BuildInfo, describe, lookup_all, requires_for, shown
+from .build import BuildInfo, describe, lookup_all, no_compiled_files, requires_for, shown
 from .check import (
     CELL,
     EXPLAIN_LIMIT,
@@ -888,6 +888,15 @@ def render_explain(
         info = (build_info or {}).get(id(r.package))
         sources = source_targets(r, targets)
         needs = describe(info, sources) if info and sources else None
+        lab = (builds or {}).get(id(r), [])
+        lab_targets = {t for t, _ in lab}
+        pure = bool(
+            info
+            and sources
+            and no_compiled_files(info, sources)
+            and not (needs and needs.startswith("no compiler"))
+            and not any(b.outcome != "built" or (b.extensions or 0) > 0 for _, b in lab)
+        )
         ask = (issues_urls or {}).get(id(r.package))  # once per release, under its first gap
         gap_wheel = filled.get(id(r))  # once per release, under its first filled target
         unsure = [t for t in targets if t in r.unknown_reasons and t not in r.ignored]
@@ -904,6 +913,9 @@ def render_explain(
             if needs and r.results[t] == Status.SOURCE:  # once per release, under its first source cell
                 out.append(f"  build needs: {needs}")
                 needs = None
+            if pure and r.results[t] == Status.SOURCE and t not in lab_targets:
+                out.append("  no compiled-language files in the sdist")
+                pure = False
             if r.package.install_policy:
                 out.append(f"  install policy: {r.package.install_policy}")
             lines = explain_lines(
@@ -1135,7 +1147,9 @@ def report_json(
             }
             if build_info is not None:  # --build-info: what the sdist requires, on the targets that build it
                 info, sources = build_info.get(id(r.package)), source_targets(r, targets)
-                out["build_requires"] = [shown(q) for q in requires_for(info, sources)] if info and sources else None
+                out["build_requires"] = (
+                    [shown(q) for q in requires_for(info, sources)] if info and info.has_pyproject and sources else None
+                )
             if suggestions is not None and (found := suggestions.get(id(r.package))) is not None:
                 # --suggest: by gap target, the release it names; a target with no newer wheel is left out.
                 out["suggest"] = {
