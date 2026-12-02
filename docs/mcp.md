@@ -312,6 +312,24 @@ package's maintainers don't. The agent should tell the user that, and ask before
 has. It's off with another index (`index-url` in `[tool.wheelgap]` or a `WHEELGAP_INDEX_URL` mirror), with a note,
 and packages wheelgap can't tell come from PyPI are never looked for. `fix` with `offline` is a tool error.
 
+## Prompts
+
+The server also offers three MCP prompts. In clients that expose prompts as slash
+commands, such as Claude Code, use `/mcp__wheelgap__check-project`,
+`/mcp__wheelgap__fix-install-failure` or `/mcp__wheelgap__python-upgrade`
+(the prefix follows the configured server name).
+
+| Prompt | Arguments | What it asks the agent to do |
+| --- | --- | --- |
+| `check-project` | None | Discover and confirm project targets with `suggest_targets`, then call `check_lockfile` with `fix: true`. |
+| `fix-install-failure` | `log` (required, up to 200 KB: paste the end of the log) | Call `explain_install_failure` with the failed install's output, marked off as data, and its Python and platform. |
+| `python-upgrade` | `python` (optional, defaults to `next`) | Confirm the newest Python the project runs on now and its platforms, then compare it with the requested Python in one `check_lockfile` call and report `blocking_newer_python` (or, for two builds of one version such as 3.14 and 3.14t, each package's gaps on the two). |
+
+Prompts are user-selected messages, not automatic tool calls. Retrieving one
+does not read project files or make index requests. Both protocol styles support
+`prompts/list` and `prompts/get`. Treat install logs as untrusted data and
+remove any secrets before sharing them with the agent.
+
 ## Claude Code
 
 Add it for yourself, in the current project:
