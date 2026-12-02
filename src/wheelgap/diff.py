@@ -1077,7 +1077,7 @@ def read_git_ref(ref: str, path: str, into: Path) -> str:
 
 
 def _config_inputs(new_input: str, *, deps: bool) -> list[str]:
-    """Working-tree path(s) to search for pyproject.toml and .python-version for the NEW input."""
+    """Working-tree path(s) to search for the NEW input's shared project settings."""
     if deps:
         return []
     if (ref := git_ref_input(new_input)) is not None:
@@ -1139,9 +1139,9 @@ class SideSetting:
     dockerfile: str | None = None  # the Dockerfile as named, for notes
 
 
-def project_python(path: str) -> SideSetting:
+def project_python(path: str, *, strict: bool = False) -> SideSetting:
     """The Python the project beside an input sets: [tool.wheelgap] python in its pyproject.toml, else its
-    .python-version (as the main command reads them for that input)."""
+    .python-version. Use strict mode for the new side so invalid settings fail the check."""
     pyproject = find_pyproject([path])
     if pyproject is not None:
         try:
@@ -1149,6 +1149,10 @@ def project_python(path: str) -> SideSetting:
             if python:
                 make_targets(list(python), ["linux-x86_64"])  # a value -p would refuse: same note
         except (SourceError, TargetError, tomllib.TOMLDecodeError, UnicodeDecodeError, OSError) as e:
+            if strict:
+                if isinstance(e, SourceError) and str(pyproject) in str(e):
+                    raise
+                raise SourceError(f"{pyproject}: {e}") from None  # name the file, as a Python error doesn't
             # Only the old side's Python is wanted from it: a table the change fixes mustn't fail the check.
             print(f"wheelgap: note: the old side's [tool.wheelgap] isn't read ({e})", file=sys.stderr)
             python = None
@@ -1400,63 +1404,9 @@ def _main(argv: list[str] | None, prog: str) -> int:
         if pyproject:
             _refuse_index_url(config, str(pyproject))
         glibc, musl = libc_versions(args, config)
-        pythons = args.python or config.get("python") or read_python_version(project_dir(config_inputs)) or None
-        platforms = args.target or config.get("targets", [])
-        if not platforms and pyproject:
-            platforms = load_uv_targets(pyproject, pythons or [running_python()])
-            if platforms:
-                note = (
-                    f"wheelgap: note: targets from {pyproject} [tool.uv] required-environments: {', '.join(platforms)}"
-                )
-                if any(p.startswith("musl-") for p in platforms):
-                    note += "; Linux markers select both glibc and musl targets"
-                print(note, file=sys.stderr)
-        apple_android = {
-            "macos": args.macos or config.get("macos", DEFAULT_MACOS),
-            "ios": args.ios or config.get("ios", DEFAULT_IOS),
-            "android_api": args.android_api or config.get("android-api", DEFAULT_ANDROID_API),
-        }
-        targets = make_targets(pythons, platforms or None, glibc=glibc, musl=musl, **apple_android)
-        if next_note := next_python_note(pythons or []):
-            print(f"wheelgap: note: {next_note}", file=sys.stderr)
-        new_file: Source | None = None  # the new side's source, when it's a file on disk (not git's REF:PATH)
-        sides = []
-        sources = []
-        rows: list[Row] = []
-        pdm_skip: dict[Target, dict] = {}
-        installed: dict[Target, dict[int, Parent]] | None = None  # the NEW side's, from add_skipped
-        old_of: dict[Target, Target] | None = None  # the old side's own target for each new one (#870)
-        interpreter: dict | None = None
-        # Neither side named a Python: no -p, no --dockerfile, no [tool.wheelgap] python or .python-version (#870).
-        fallback = not args.python and not pythons
-        if args.deps:
-            if (index_variable := origin.index_env()) is not None:
-                raise SourceError(
-                    f"--deps resolves from PyPI, but {index_variable} may point to another index; "
-                    "unset it or compare lockfiles instead"
-                )
-            pins = []
-            for spec in (args.old, args.new):  # both checked before either is looked up
-                if Path(spec).exists():
-                    raise SourceError(
-                        "--deps takes two pinned package specs, not local files; omit --deps for lockfiles"
-                    )
-                pins.append(_pinned_spec(spec))
-            for pin in pins:
-                # A resolver refusal raises DepsError (exit 2); a package it couldn't read is `unknown`, which
-                # compares as it does for lockfiles.
-                results = check_packages([pin], targets, deps=True)
-                # A release PyPI doesn't have isn't an error to the resolver (it's `unknown`), but here it would
-                # report the other side's whole tree, or the package itself, as a change.
-                root = canonicalize_name(Requirement(pin[0]).name)
-                if not any(canonicalize_name(r.name) == root and r.version for r in results):
-                    raise SourceError(f"--deps couldn't find {pin[0]}=={pin[1]} on PyPI")
-                sides.append(merge(results, targets))
-                # rows stays empty: comment suggestions are only for lockfiles.
-                sources.append(Source("api", pypi_only=True))
-        else:
-            with tempfile.TemporaryDirectory(prefix="wheelgap-diff-") as tmp:
-                read = []
+        with tempfile.TemporaryDirectory(prefix="wheelgap-diff-") as tmp:
+            read = []
+            if not args.deps:
                 for path in (args.old, args.new):
                     ref = git_ref_input(path)
                     if ref is None and not os.path.exists(path):
@@ -1465,17 +1415,88 @@ def _main(argv: list[str] | None, prog: str) -> int:
                     read.append((read_git_ref(*ref, Path(tmp)) if ref is not None else path, ref))
                 for (path, _), label in zip(read, (args.old, args.new), strict=True):
                     _input_index_url(path, label)  # before any lookup, for either side
+            # The old side's own Python, read now so it can stand in for an unpinned new side's when markers are
+            # matched below, as it does when the targets are made.
+            old_set = project_python(read[0][0]) if read and not args.python else SideSetting()
+            local_pythons = config.get("python") or read_python_version(project_dir(config_inputs))
+            where = "[tool.wheelgap] python" if config.get("python") else ".python-version"
+            local_set = SideSetting(local_pythons, where) if local_pythons else SideSetting()
+            if args.python:
+                new_set = SideSetting()
+            elif read and (new_ref := read[1][1]) is not None:
+                try:
+                    new_set = project_python(read[1][0], strict=True)
+                except SourceError as e:
+                    # Name the ref's file as typed, not the temporary copy that's gone after the run.
+                    folder = posixpath.dirname(new_ref[1].replace("\\", "/"))
+                    shown = f"{new_ref[0]}:{folder}/" if folder else f"{new_ref[0]}:"
+                    copy = str(Path(read[1][0]).parent) + os.sep
+                    raise SourceError(str(e).replace(copy, shown)) from None
+                if not new_set.pythons and not old_set.pythons:
+                    # Neither ref names a Python: the working tree's (an uncommitted or ignored .python-version)
+                    # still sets both sides', as before.
+                    new_set = local_set
+            else:
+                new_set = local_set
+            pythons = args.python or new_set.pythons
+            platforms = args.target or config.get("targets", [])
+            if not platforms and pyproject:
+                # An unpinned new side runs on the old side's Python (side_targets), so match markers on that.
+                platforms = load_uv_targets(pyproject, pythons or old_set.pythons or [running_python()])
+                if platforms:
+                    note = (
+                        f"wheelgap: note: targets from {pyproject} [tool.uv] required-environments: "
+                        f"{', '.join(platforms)}"
+                    )
+                    if any(p.startswith("musl-") for p in platforms):
+                        note += "; Linux markers select both glibc and musl targets"
+                    print(note, file=sys.stderr)
+            apple_android = {
+                "macos": args.macos or config.get("macos", DEFAULT_MACOS),
+                "ios": args.ios or config.get("ios", DEFAULT_IOS),
+                "android_api": args.android_api or config.get("android-api", DEFAULT_ANDROID_API),
+            }
+            targets = make_targets(pythons, platforms or None, glibc=glibc, musl=musl, **apple_android)
+            if next_note := next_python_note(pythons or []):
+                print(f"wheelgap: note: {next_note}", file=sys.stderr)
+            new_file: Source | None = None  # the new side's source, when it's a file on disk (not git's REF:PATH)
+            sides = []
+            sources = []
+            rows: list[Row] = []
+            pdm_skip: dict[Target, dict] = {}
+            installed: dict[Target, dict[int, Parent]] | None = None  # the NEW side's, from add_skipped
+            old_of: dict[Target, Target] | None = None  # the old side's own target for each new one (#870)
+            interpreter: dict | None = None
+            # Neither side named a Python: no -p, no --dockerfile, no [tool.wheelgap] python or .python-version (#870).
+            fallback = not args.python and not pythons
+            if args.deps:
+                if (index_variable := origin.index_env()) is not None:
+                    raise SourceError(
+                        f"--deps resolves from PyPI, but {index_variable} may point to another index; "
+                        "unset it or compare lockfiles instead"
+                    )
+                pins = []
+                for spec in (args.old, args.new):  # both checked before either is looked up
+                    if Path(spec).exists():
+                        raise SourceError(
+                            "--deps takes two pinned package specs, not local files; omit --deps for lockfiles"
+                        )
+                    pins.append(_pinned_spec(spec))
+                for pin in pins:
+                    # A resolver refusal raises DepsError (exit 2); a package it couldn't read is `unknown`, which
+                    # compares as it does for lockfiles.
+                    results = check_packages([pin], targets, deps=True)
+                    # A release PyPI doesn't have isn't an error to the resolver (it's `unknown`), but here it would
+                    # report the other side's whole tree, or the package itself, as a change.
+                    root = canonicalize_name(Requirement(pin[0]).name)
+                    if not any(canonicalize_name(r.name) == root and r.version for r in results):
+                        raise SourceError(f"--deps couldn't find {pin[0]}=={pin[1]} on PyPI")
+                    sides.append(merge(results, targets))
+                    # rows stays empty: comment suggestions are only for lockfiles.
+                    sources.append(Source("api", pypi_only=True))
+            else:
                 old_targets = targets
                 if args.dockerfile is not None or not args.python:
-                    # Each side's own Python and image (#870). The new side's project Python is what `pythons`
-                    # already read; the old side's is read from its own copy of the project.
-                    new_set = SideSetting(
-                        pythons if not args.python else None,
-                        ("[tool.wheelgap] python" if config.get("python") else ".python-version")
-                        if pythons and not args.python
-                        else None,
-                    )
-                    old_set = project_python(read[0][0]) if not args.python else SideSetting()
                     if args.dockerfile is not None:
                         if not Path(args.dockerfile).is_file():
                             raise SourceError(f"--dockerfile {args.dockerfile}: no such file")

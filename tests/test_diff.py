@@ -1079,7 +1079,7 @@ def test_diff_mobile_flags_win_over_config(fake_pypi, tmp_path, capsys, monkeypa
 
 
 @needs_git
-def test_diff_git_ref_uses_working_tree_config(fake_pypi, repo, capsys):
+def test_diff_git_ref_uses_committed_python_and_working_tree_targets(fake_pypi, repo, capsys):
     config = repo / "pyproject.toml"
     config.write_text('[tool.wheelgap]\npython = ["3.12"]\ntargets = ["linux-x86_64"]', encoding="utf-8")
     git("add", "pyproject.toml", cwd=repo)
@@ -1087,7 +1087,7 @@ def test_diff_git_ref_uses_working_tree_config(fake_pypi, repo, capsys):
     config.write_text('[tool.wheelgap]\npython = ["3.13"]\ntargets = ["win-arm64"]', encoding="utf-8")
     assert main(["HEAD:uv.lock", "HEAD:uv.lock", "--json"]) == 0
     assert [(t["python"], t["platform"]) for t in json.loads(capsys.readouterr().out)["targets"]] == [
-        ("3.13", "win-arm64")
+        ("3.12", "win-arm64")
     ]
 
 
@@ -1096,7 +1096,8 @@ def test_diff_git_ref_config_when_lockfile_is_absent_from_working_tree(fake_pypi
     folder = repo / "project"
     folder.mkdir()
     (folder / "uv.lock").write_text(UV_OLD, encoding="utf-8")
-    git("add", "project/uv.lock", cwd=repo)
+    (folder / ".python-version").write_text("3.14\n", encoding="utf-8")
+    git("add", "project/uv.lock", "project/.python-version", cwd=repo)
     git("commit", "-q", "-m", "nested lock", cwd=repo)
     (folder / "uv.lock").unlink()
     (folder / "pyproject.toml").write_text(
@@ -1104,7 +1105,7 @@ def test_diff_git_ref_config_when_lockfile_is_absent_from_working_tree(fake_pypi
     )
     assert main(["HEAD:project/uv.lock", "HEAD:project/uv.lock", "--json"]) == 0
     assert [(t["python"], t["platform"]) for t in json.loads(capsys.readouterr().out)["targets"]] == [
-        ("3.13", "win-arm64")
+        ("3.14", "win-arm64")
     ]
 
 
@@ -1909,6 +1910,104 @@ def test_diff_python_version_bump_json(fake_pypi, tmp_path, monkeypatch, capsys)
     assert [t["python"] for t in data["targets"]] == ["3.14"]
     assert data["worse"][0]["name"] == "fastlib"
     assert data["worse"][0]["targets"] == {"linux-x86_64": {"old_status": "wheel", "new_status": "source"}}
+
+
+@needs_git
+@pytest.mark.parametrize("checkout_python", [None, "3.12\n"])
+def test_diff_reads_python_from_both_git_refs(fake_pypi, tmp_path, monkeypatch, capsys, checkout_python):
+    repo = interpreter_repo(
+        tmp_path,
+        monkeypatch,
+        {"requirements.txt": REQS, ".python-version": "3.13\n"},
+        {},
+    )
+    git("branch", "old-python", cwd=repo)
+    git("switch", "-c", "new-python", cwd=repo)
+    version = repo / ".python-version"
+    version.write_text("3.14\n", encoding="utf-8")
+    git("add", ".python-version", cwd=repo)
+    git("commit", "-qm", "new Python", cwd=repo)
+    git("switch", "old-python", cwd=repo)
+    args = ["old-python:requirements.txt", "new-python:requirements.txt", "--json"]
+    if checkout_python is None:
+        version.unlink()
+        args += ["-t", "linux-x86_64"]
+    else:
+        version.write_text(checkout_python, encoding="utf-8")
+        (repo / "pyproject.toml").write_text(
+            "[tool.uv]\nrequired-environments = ["
+            "\"python_version == '3.14' and sys_platform == 'linux' and platform_machine == 'x86_64'\"]\n",
+            encoding="utf-8",
+        )
+    assert main(args) == 1
+    data = json.loads(capsys.readouterr().out)
+    assert data["interpreter"] == {
+        "old": {"pythons": ["3.13"], "from": ".python-version"},
+        "new": {"pythons": ["3.14"], "from": ".python-version"},
+    }
+    assert data["worse"][0]["name"] == "fastlib"
+    assert data["worse"][0]["targets"] == {"linux-x86_64": {"old_status": "wheel", "new_status": "source"}}
+    if checkout_python is not None:
+        assert {t["platform"] for t in data["targets"]} == {"linux-x86_64", "musl-x86_64"}
+
+
+@needs_git
+@pytest.mark.parametrize(
+    ("table", "error"),
+    [
+        ('[tool.wheelgap]\npython = [""]\n', "[tool.wheelgap] python is empty"),
+        ('[tool.wheelgap]\npython = ["3.x"]\n', ""),  # nor does a Python -p would refuse
+    ],
+)
+def test_diff_git_ref_new_python_error_names_the_ref(fake_pypi, tmp_path, monkeypatch, capsys, table, error):
+    repo = interpreter_repo(tmp_path, monkeypatch, {"requirements.txt": REQS, ".python-version": "3.13\n"}, {})
+    git("switch", "-q", "-c", "bad-python", cwd=repo)
+    (repo / "pyproject.toml").write_text(table, encoding="utf-8")
+    git("add", "pyproject.toml", cwd=repo)
+    git("commit", "-qm", "empty python", cwd=repo)
+    git("switch", "-q", "-", cwd=repo)
+    (repo / "pyproject.toml").unlink(missing_ok=True)
+    assert main(["HEAD:requirements.txt", "bad-python:requirements.txt", "-t", "linux-x86_64", "--json"]) == 2
+    message = json.loads(capsys.readouterr().out)["error"]["message"]
+    assert message.startswith(f"bad-python:pyproject.toml: {error}")
+    assert "wheelgap-diff-" not in message
+
+
+@needs_git
+@pytest.mark.parametrize("checkout_python", [None, "3.12\n"])
+def test_diff_unpinned_git_ref_matches_markers_on_the_old_side_python(
+    fake_pypi, tmp_path, monkeypatch, capsys, checkout_python
+):
+    # The new ref drops .python-version, so it runs on the old ref's 3.15: the working tree's
+    # required-environments marker must be matched on 3.15 too, not on the Python running wheelgap. An
+    # uncommitted .python-version in the checkout doesn't count, since the old ref names a Python.
+    repo = interpreter_repo(tmp_path, monkeypatch, {"requirements.txt": REQS, ".python-version": "3.15\n"}, {})
+    git("branch", "pinned", cwd=repo)
+    git("rm", "-q", ".python-version", cwd=repo)
+    git("commit", "-qm", "unpin", cwd=repo)
+    if checkout_python is not None:
+        (repo / ".python-version").write_text(checkout_python, encoding="utf-8")
+    (repo / "pyproject.toml").write_text(
+        "[tool.uv]\nrequired-environments = ["
+        "\"python_version == '3.15' and sys_platform == 'win32' and platform_machine == 'ARM64'\"]\n",
+        encoding="utf-8",
+    )
+    assert main(["pinned:requirements.txt", "HEAD:requirements.txt", "--json"]) == 0
+    assert [(t["python"], t["platform"]) for t in json.loads(capsys.readouterr().out)["targets"]] == [
+        ("3.15", "win-arm64")
+    ]
+
+
+@needs_git
+def test_diff_git_refs_without_a_python_use_the_working_tree_python(fake_pypi, repo, capsys):
+    # Neither ref commits a Python (a gitignored .python-version, say): the working tree's sets both sides.
+    (repo / "pyproject.toml").write_text(
+        '[tool.wheelgap]\npython = ["3.13"]\ntargets = ["win-arm64"]', encoding="utf-8"
+    )
+    assert main(["HEAD:uv.lock", "HEAD:uv.lock", "--json"]) == 0
+    assert [(t["python"], t["platform"]) for t in json.loads(capsys.readouterr().out)["targets"]] == [
+        ("3.13", "win-arm64")
+    ]
 
 
 @needs_git
