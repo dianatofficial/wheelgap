@@ -228,12 +228,14 @@ rpds-py 0.27.0 on musl-armv7l: ● source
   (from `poetry-core`, without a `build` script). Without a `build-backend`, pip uses setuptools, which can compile
   anything; an in-tree backend (`backend-path`) is named as such.
 - When a `.tar.gz` sdist passes its checks, builds with a plain backend and plain build tools only (setuptools,
-  hatchling, flit-core, poetry-core or pdm-backend, with wheel, setuptools-scm, hatch-vcs or
-  hatch-fancy-pypi-readme), has no `backend-path`, no Poetry `build` script, no Hatch or PDM build hook, no
-  `[tool.setuptools] ext-modules`, no compiled-language source/header files or build manifests (`Cargo.toml`,
-  `CMakeLists.txt`, `meson.build`, `binding.gyp`), and no `setup.py` that builds an extension (`ext_modules`,
-  `Extension`, `cffi_modules`, `rust_extensions`, `cythonize`, ...), imports anything but setuptools and a few
-  standard modules, or runs code it reads (`exec`), `--explain --build-info` also notes `no compiled-language files in the sdist`
+  hatchling, flit-core or flit, poetry-core or pdm-backend, with wheel, setuptools-scm, hatch-vcs or
+  hatch-fancy-pypi-readme), and has no `backend-path`, no Poetry `build` script, no Hatch or PDM build hook (nor a
+  `hatch.toml`), no command class or `ext-modules` (in `pyproject.toml` or `setup.cfg`), no compiled-language
+  source, header or template files, prebuilt binaries or build manifests (`Cargo.toml`, `CMakeLists.txt`,
+  `meson.build`, `binding.gyp`), no bundled archive, and no `setup.py` that builds an extension (`ext_modules`,
+  `Extension`, `cffi_modules`, `cythonize`, ...), defines a class, imports anything but setuptools and a few
+  standard modules, or starts code or a process (`exec`, `subprocess`, `os.system`, `spawn`), `--explain
+  --build-info` also notes `no compiled-language files in the sdist`
   unless `--notes` already has a build lab verdict or `no compiler` already applies. A `.zip` or refused sdist says
   nothing, and `source` stays `source`.
 - With `--fix`, a gap with no fix on a Linux target that builds from source also says which distro packages provide

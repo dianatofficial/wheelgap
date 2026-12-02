@@ -204,6 +204,8 @@ def _pyproject_pure(pyproject: object, pure: bool | None) -> bool | None:
     setuptools = tool.get("setuptools")
     if isinstance(setuptools, dict) and "ext-modules" in setuptools:
         return False
+    if isinstance(setuptools, dict) and "cmdclass" in setuptools:
+        return None  # a command class may run anything
     pdm = tool.get("pdm")
     if _has_key(tool.get("hatch"), "hooks") or (isinstance(pdm, dict) and "build" in pdm):
         return None

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 import base64
 import contextlib
 import gzip
@@ -534,8 +535,22 @@ _COMPILED_SUFFIXES = frozenset(
         ".zig",
         ".nim",
         ".d",
+        # Prebuilt binaries: something compiled them, and the build may use them.
+        ".so",
+        ".pyd",
+        ".dll",
+        ".dylib",
+        ".a",
+        ".lib",
+        ".o",
+        ".obj",
     }
 )
+# A source template (`.c.in`) is compiled once filled in; a bundled archive may hold anything.
+_TEMPLATE_SUFFIXES = frozenset({".in", ".tp", ".tmpl", ".template"})
+_ARCHIVE_SUFFIXES = (".tar.gz", ".tgz", ".tar.bz2", ".tbz2", ".tar.xz", ".txz", ".tar", ".zip", ".whl", ".egg")
+# setup.cfg settings that run commands or build extensions (setuptools reads cmdclass and setup_requires there).
+_SETUP_CFG_BUILD = re.compile(r"cmdclass|setup_requires|ext_modules|libraries", re.IGNORECASE)
 _BUILD_MANIFESTS = frozenset({"cargo.toml", "cmakelists.txt", "meson.build", "binding.gyp"})
 _SETUP_COMPILED = re.compile(
     r"ext_modules|ext-modules|\bExtension\b|add_extension|cffi_modules|rust_extensions|mypycify|cythonize|build_ext"
@@ -545,10 +560,12 @@ _SETUP_COMPILED = re.compile(
 _SETUP_IMPORTS = frozenset(
     {"__future__", "setuptools", "distutils", "os", "sys", "io", "re", "codecs", "pathlib", "glob", "json", "warnings"}
 )
-_SETUP_IMPORT = re.compile(r"^[ \t]*(?:from[ \t]+([\w.]+)[ \t]+import|import[ \t]+([^#\n;]+))", re.MULTILINE)
-_SETUP_DYNAMIC = re.compile(r"\bexec\b|\beval\b|__import__|\brunpy\b|\bimportlib\b|\bsubprocess\b|\bsystem\b")
-# Build hooks Hatch and PDM run from the sdist's root, which may compile.
-_ROOT_HOOKS = frozenset({"hatch_build.py", "pdm_build.py"})
+_SETUP_DYNAMIC = re.compile(
+    r"\bexec\w*|\beval\b|__import__|\brunpy\b|\bimportlib\b|\bsubprocess\b|\bsystem\b|popen|spawn|ccompiler"
+    r"|new_compiler|run_setup|build_clib|cmdclass|setup_requires"
+)
+# Build hooks Hatch and PDM run from the sdist's root, and hatch.toml's build hooks, which may compile.
+_ROOT_HOOKS = frozenset({"hatch_build.py", "pdm_build.py", "hatch.toml"})
 _sdist_pure: ContextVar[list[bool | None] | None] = ContextVar("_sdist_pure", default=None)
 _HEADER_TYPES = (tarfile.GNUTYPE_LONGNAME, tarfile.GNUTYPE_LONGLINK, tarfile.XHDTYPE, tarfile.XGLTYPE, b"X")
 _MEMBER_TYPES = (
@@ -752,10 +769,24 @@ def _root_pyproject(stream: _Limited) -> bytes | None:
                 raise SdistRefused("links with non-ASCII names or a `~`")
             if not member.isdir() and parts:
                 leaf = lowered[-1]
-                if leaf in _BUILD_MANIFESTS or posixpath.splitext(leaf)[1] in _COMPILED_SUFFIXES:
+                stem, suffix = posixpath.splitext(leaf)
+                if suffix in _TEMPLATE_SUFFIXES:
+                    suffix = posixpath.splitext(stem)[1]
+                if leaf in _BUILD_MANIFESTS or suffix in _COMPILED_SUFFIXES:
                     compiled = True
-                if len(parts) == 1 and leaf in _ROOT_HOOKS:
+                if (len(parts) == 1 and leaf in _ROOT_HOOKS) or leaf.endswith(_ARCHIVE_SUFFIXES):
                     setup_uncertain = True
+                if path == "setup.cfg":
+                    if (
+                        member.type not in (tarfile.REGTYPE, tarfile.AREGTYPE)
+                        or rest != "setup.cfg"
+                        or member.size > SETUP_PY_MAX_BYTES
+                    ):
+                        setup_uncertain = True
+                    else:
+                        f = tar.extractfile(member)
+                        if _SETUP_CFG_BUILD.search((f.read() if f else b"").decode("utf-8", "replace")):
+                            setup_uncertain = True
                 if path == "setup.py":
                     if (
                         member.type not in (tarfile.REGTYPE, tarfile.AREGTYPE)
@@ -798,13 +829,27 @@ def _root_pyproject(stream: _Limited) -> bytes | None:
 
 
 def _setup_py_pure(text: str) -> bool | None:
-    """False when setup.py builds an extension, None when it may do so somewhere wheelgap doesn't read, else True."""
+    """False when setup.py builds an extension, None when it may do so somewhere wheelgap doesn't read (a module it
+    imports, a command class, a process it starts), else True. The text is parsed, never run."""
     if _SETUP_COMPILED.search(text):
         return False
     if _SETUP_DYNAMIC.search(text):
         return None
-    for found in _SETUP_IMPORT.finditer(text):
-        names = [found.group(1)] if found.group(1) else [n.split()[0] for n in found.group(2).split(",") if n.strip()]
+    try:
+        tree = ast.parse(text)
+    except (SyntaxError, ValueError, RecursionError, MemoryError):
+        return None
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ClassDef):
+            return None  # a command class (a build_py subclass) may run anything
+        if isinstance(node, ast.Import):
+            names = [alias.name for alias in node.names]
+        elif isinstance(node, ast.ImportFrom):
+            if node.level:
+                return None  # a module of its own
+            names = [node.module or ""]
+        else:
+            continue
         if any(name.split(".")[0] not in _SETUP_IMPORTS for name in names):
             return None
     return True

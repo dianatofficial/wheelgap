@@ -1674,8 +1674,37 @@ def test_explain_no_compiled_files_pure_sdists(
             member("nowheels-0.9/pyproject.toml", SETUPTOOLS),
             member("nowheels-0.9/setup.py", b"exec(open('build_it.py').read())\n"),
         ],
-        # A Hatch build hook at the root may compile.
+        # A Hatch build hook at the root, or hatch.toml's, may compile.
         [member("nowheels-0.9/pyproject.toml", SETUPTOOLS), member("nowheels-0.9/hatch_build.py", b"")],
+        [member("nowheels-0.9/pyproject.toml", SETUPTOOLS), member("nowheels-0.9/hatch.toml", b"")],
+        # Command classes, from setup.cfg, pyproject.toml or setup.py, may run anything.
+        [
+            member("nowheels-0.9/pyproject.toml", SETUPTOOLS),
+            member("nowheels-0.9/setup.cfg", b"[options]\ncmdclass =\n    build_py = _build.build_py\n"),
+        ],
+        [
+            member(
+                "nowheels-0.9/pyproject.toml",
+                SETUPTOOLS + b'[tool.setuptools.cmdclass]\nbuild_py = "_build.build_py"\n',
+            ),
+        ],
+        [
+            member("nowheels-0.9/pyproject.toml", SETUPTOOLS),
+            member(
+                "nowheels-0.9/setup.py",
+                b"from setuptools import setup\nfrom setuptools.command.build_py import build_py\n"
+                b"class B(build_py):\n    def run(self):\n        self.make_file([], 'x', print, ())\n",
+            ),
+        ],
+        # An import on the same line as another still counts.
+        [
+            member("nowheels-0.9/pyproject.toml", SETUPTOOLS),
+            member("nowheels-0.9/setup.py", b"from setuptools import setup; from _build import kw\nsetup(**kw)\n"),
+        ],
+        # A source template, a prebuilt binary, a bundled archive.
+        [member("nowheels-0.9/pyproject.toml", SETUPTOOLS), member("nowheels-0.9/pkg/_speedups.c.in", b"")],
+        [member("nowheels-0.9/pyproject.toml", SETUPTOOLS), member("nowheels-0.9/pkg/_native.so", b"")],
+        [member("nowheels-0.9/pyproject.toml", SETUPTOOLS), member("nowheels-0.9/vendor/libfoo-1.2.tar.gz", b"")],
     ],
 )
 def test_explain_compiled_and_cffi_sdists_do_not_claim_pure(capsys, tmp_path, fake_files, members):
@@ -1715,6 +1744,10 @@ def test_explain_build_plugins_and_hooks_do_not_claim_pure(capsys, tmp_path, fak
         (b"from . import helpers\n", None),
         (b"import numpy\n", None),
         (b"import subprocess\nsubprocess.check_call(['make'])\n", None),
+        (b"try:\n    import numpy\nexcept ImportError:\n    pass\n", None),
+        (b"import os\nos.popen('make')\n", None),
+        (b"setup(\n", None),  # not Python: unsure
+        (b"from setuptools import setup\nsetup(name='x', long_description='Building one MANIFEST.in')\n", True),
     ],
 )
 def test_setup_py_imports_decide_the_sdist_pass(tmp_path, fake_files, setup_py, expected):
