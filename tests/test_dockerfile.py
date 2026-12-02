@@ -6702,6 +6702,11 @@ def test_cli_dockerfile_inputs_uv_pytorch_index_has_unknown_rows_without_lookups
         "RUN uv pip install --system --system torch --index-url https://download.pytorch.org/whl/cpu\n",
         "ENV UV_LINK_MODE=bogus\nRUN uv pip install --system torch --index-url https://download.pytorch.org/whl/cpu\n",
         "RUN uv pip install --system torch --index-url https://user:indexsecret@download.pytorch.org/private\n",
+        # These would also replace what earlier lines installed, from PyTorch's index.
+        "RUN uv pip install --system -U torchvision --index-url https://download.pytorch.org/whl/cpu\n",
+        "RUN uv pip install --system --reinstall torchvision --index-url https://download.pytorch.org/whl/cpu\n",
+        "RUN uv pip install --system --reinstall-package pillow torchvision "
+        "--index-url https://download.pytorch.org/whl/cpu\n",
     ],
 )
 def test_cli_dockerfile_inputs_uv_pytorch_index_refuses_bad_forms_without_lookups(
@@ -6714,6 +6719,25 @@ def test_cli_dockerfile_inputs_uv_pytorch_index_refuses_bad_forms_without_lookup
     assert f"{path}:" in err
     assert "://" not in out + err
     assert "indexsecret" not in out + err
+    assert fake_pypi == []
+
+
+@pytest.mark.parametrize(
+    ("install", "installer"),
+    [
+        ("--mount=type=cache,target=/root/.cache/pip pip install", "pip"),
+        ("--mount=type=cache,target=/root/.cache/uv uv pip install --system", "uv pip"),
+    ],
+)
+def test_cli_dockerfile_inputs_pytorch_index_reads_a_cache_mount_run(tmp_path, capsys, fake_pypi, install, installer):
+    path = _context(
+        tmp_path, f"FROM python:3.12\nRUN {install} torch==2.9.1 --index-url https://download.pytorch.org/whl/cpu\n"
+    )
+    assert main(["--dockerfile", str(path), "--dockerfile-inputs", "--json"]) == 1
+    report = json.loads(capsys.readouterr().out)
+    assert [(p["line"], p["installer"], p["requirements"]) for p in report["dockerfile_packages"]] == [
+        (2, installer, ["torch==2.9.1"])
+    ]
     assert fake_pypi == []
 
 

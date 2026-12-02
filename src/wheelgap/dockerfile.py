@@ -4650,7 +4650,8 @@ def _pytorch_requirements(
         if _uv_flags_problem(read) is not None:
             return None
         uv_flags = tuple(flag.names[0] for flag, _, _ in read)
-        if any(name in ("-r", "-c") for name in uv_flags):
+        # -U and --reinstall would also replace what earlier, checked lines installed, from PyTorch's index.
+        if any(name in ("-r", "-c", "--upgrade", "--reinstall", "--reinstall-package") for name in uv_flags):
             return None
         if not (uv_system or "--system" in uv_flags):
             return None

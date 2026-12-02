@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- `--dockerfile-inputs`: plain `RUN uv pip install --system NAME...` (or with `ENV UV_SYSTEM_PYTHON=1`) lines using one `--index-url` or `--extra-index-url` on `download.pytorch.org` now report those requirements as `unknown` without refusing the rest of the Dockerfile (#887, thanks [@dianatofficial](https://github.com/dianatofficial)).
+- `--dockerfile-inputs`: plain `RUN uv pip install --system NAME...` (or with `ENV UV_SYSTEM_PYTHON=1`) lines using one `--index-url` or `--extra-index-url` on `download.pytorch.org` now report those requirements as `unknown` without refusing the rest of the Dockerfile, and such a line is read on a `RUN --mount=type=cache` too (#887, thanks [@dianatofficial](https://github.com/dianatofficial)).
 
 ## 0.16.0 (2026-12-01)
 
