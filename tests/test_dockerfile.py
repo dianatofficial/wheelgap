@@ -6644,6 +6644,119 @@ def test_cli_dockerfile_inputs_pytorch_index_attributes_a_reused_file_to_the_ind
     assert fake_pypi == ["https://pypi.org/pypi/purewheel/3.1/json"]
 
 
+@pytest.mark.parametrize("index_option", ["--index-url ", "--extra-index-url="])
+@pytest.mark.parametrize(
+    ("setup_env", "uv_args"),
+    [
+        ("", "--system --no-cache"),
+        ("ENV UV_SYSTEM_PYTHON=1\n", ""),
+    ],
+)
+def test_cli_dockerfile_inputs_uv_pytorch_index_has_unknown_rows_without_lookups(
+    tmp_path, capsys, fake_pypi, index_option, setup_env, uv_args
+):
+    index = "https://download.pytorch.org/whl/cpu"
+    system_flag = f" {uv_args}" if uv_args else ""
+    path = _context(
+        tmp_path,
+        "FROM python:3.12-slim\nWORKDIR /app\nCOPY requirements.txt .\n"
+        f"{setup_env}"
+        f"RUN uv pip install{system_flag} torch==2.9.1+cpu torchvision {index_option}{index}\n"
+        "RUN uv pip install --system -r requirements.txt\n",
+    )
+    (tmp_path / "requirements.txt").write_text("Torch==2.9.1\npurewheel==3.1\n", encoding="utf-8")
+    argv = ["--dockerfile", str(path), "--dockerfile-inputs", "--no-cache"]
+    assert main([*argv, "--json", "--online", "--explain"]) == 1
+    out, err = capsys.readouterr()
+    report = json.loads(out)
+    line = 5 if setup_env else 4
+    assert report["dockerfile_packages"] == [
+        {
+            "dockerfile": str(path),
+            "line": line,
+            "installer": "uv pip",
+            "requirements": ["torch==2.9.1+cpu", "torchvision"],
+        }
+    ]
+    rows = report["packages"]
+    assert len(rows) == 4
+    for row in rows:
+        if row["name"] == "purewheel":
+            assert set(row["results"].values()) == {"wheel"}
+            assert row["error"] is None
+        else:
+            assert set(row["results"].values()) == {"unknown"}
+            assert f"{path}:{line}" in row["error"]
+            assert "doesn't read" in row["error"]
+    assert report["summary"]["complete"] is False
+    assert [(w["line"], w["kind"]) for w in report["dockerfile_warnings"]] == [(line, "may-install")]
+    assert index not in out + err
+    assert fake_pypi == ["https://pypi.org/pypi/purewheel/3.1/json"]
+
+
+@pytest.mark.parametrize(
+    "install_line",
+    [
+        "RUN uv pip install torch --index-url https://download.pytorch.org/whl/cpu\n",
+        "RUN uv pip install --system -r requirements.txt --index-url https://download.pytorch.org/whl/cpu\n",
+        "RUN uv pip install --system --system torch --index-url https://download.pytorch.org/whl/cpu\n",
+        "ENV UV_LINK_MODE=bogus\nRUN uv pip install --system torch --index-url https://download.pytorch.org/whl/cpu\n",
+        "RUN uv pip install --system torch --index-url https://user:indexsecret@download.pytorch.org/private\n",
+        # These would also replace what earlier lines installed, from PyTorch's index.
+        "RUN uv pip install --system -U torchvision --index-url https://download.pytorch.org/whl/cpu\n",
+        "RUN uv pip install --system --reinstall torchvision --index-url https://download.pytorch.org/whl/cpu\n",
+        "RUN uv pip install --system --reinstall-package pillow torchvision "
+        "--index-url https://download.pytorch.org/whl/cpu\n",
+    ],
+)
+def test_cli_dockerfile_inputs_uv_pytorch_index_refuses_bad_forms_without_lookups(
+    tmp_path, capsys, fake_pypi, install_line
+):
+    path = _context(tmp_path, f"FROM python:3.12\n{install_line}")
+    assert main(["--dockerfile", str(path), "--dockerfile-inputs", "--json"]) == 2
+    out, err = capsys.readouterr()
+    assert json.loads(out)["error"]["type"] == "DockerfileError"
+    assert f"{path}:" in err
+    assert "://" not in out + err
+    assert "indexsecret" not in out + err
+    assert fake_pypi == []
+
+
+@pytest.mark.parametrize(
+    ("install", "installer"),
+    [
+        ("--mount=type=cache,target=/root/.cache/pip pip install", "pip"),
+        ("--mount=type=cache,target=/root/.cache/uv uv pip install --system", "uv pip"),
+    ],
+)
+def test_cli_dockerfile_inputs_pytorch_index_reads_a_cache_mount_run(tmp_path, capsys, fake_pypi, install, installer):
+    path = _context(
+        tmp_path, f"FROM python:3.12\nRUN {install} torch==2.9.1 --index-url https://download.pytorch.org/whl/cpu\n"
+    )
+    assert main(["--dockerfile", str(path), "--dockerfile-inputs", "--json"]) == 1
+    report = json.loads(capsys.readouterr().out)
+    assert [(p["line"], p["installer"], p["requirements"]) for p in report["dockerfile_packages"]] == [
+        (2, installer, ["torch==2.9.1"])
+    ]
+    assert fake_pypi == []
+
+
+def test_cli_dockerfile_inputs_uv_pytorch_index_flag_overrides_env_and_refuses_deps(tmp_path, capsys, fake_pypi):
+    path = _context(
+        tmp_path,
+        "FROM python:3.12\nENV UV_LINK_MODE=bogus\n"
+        "RUN uv pip --color never install --system --link-mode copy torch==2.9.1+cpu "
+        "--index-url https://download.pytorch.org/whl/cpu\n",
+    )
+    assert main(["--dockerfile", str(path), "--dockerfile-inputs", "--json"]) == 1
+    report = json.loads(capsys.readouterr().out)
+    assert report["dockerfile_packages"][0]["installer"] == "uv pip"
+    assert fake_pypi == []
+    assert main(["--dockerfile", str(path), "--dockerfile-inputs", "--deps", "--json"]) == 2
+    assert "--deps" in json.loads(capsys.readouterr().out)["error"]["message"]
+    assert fake_pypi == []
+
+
 def test_cli_dockerfile_inputs_reads_a_dockerfile_that_only_names_packages(tmp_path, capsys, fake_pypi):
     # With no requirements file among the inputs, nothing else in the folder is read: not the lockfile beside it.
     path = _context(tmp_path, "FROM python:3.13-alpine\nRUN pip install purewheel==3.1\n", files=())

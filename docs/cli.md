@@ -167,18 +167,22 @@ When no install line is left to read, that is an error too, and it names the lin
 | `--no-deps` | Taken; with `--deps` it is an error, since the line installs no dependencies |
 | `--prefer-binary` | Read only when every requirement the line installs is pinned with `==` (in `FILE`, in the files it includes, and in a `-r` inside a `-c` file; a requirement that a constraint pins with `==` counts) and `--deps` isn't used: otherwise pip may take an older release that has a wheel over a newer one that has none, while wheelgap checks the newest |
 
-**PyTorch's index.** A plain `RUN pip install NAME...` with one `--index-url` or
+**PyTorch's index.** A plain `RUN pip install NAME...` (no other options), or `RUN uv pip install --system NAME...`
+(or with `ENV UV_SYSTEM_PYTHON=1`) with only uv's own output, cache and link options (`--no-cache`, `--link-mode`,
+`-q`), on a `RUN` that may have a cache mount, with one `--index-url` or
 `--extra-index-url` on the exact HTTPS host `download.pytorch.org` no longer stops the rest of the check. For
 example, `RUN pip install torch==2.9.1 --index-url https://download.pytorch.org/whl/cpu` lists `torch` as
 `unknown`, with its Dockerfile line. Wheelgap sends none of the names on that line to either index: even with
-`--extra-index-url`, pip might choose a file from that host. A later requirement for the same name in the same
-Python environment is also `unknown` because pip may keep the installed version. A requirements file used both
+`--extra-index-url`, pip or uv might choose a file from that host. A later requirement for the same name in the same
+Python environment is also `unknown` because the installer may keep the installed version. A requirements file used both
 before and after that install is only reported once, with that name marked `unknown` and the reason pointing to
 the index line. Ordinary names on other lines are still checked. This is not a complete build check: the text report
 warns, `--json` sets
 `summary.complete` to `false`, and `--deps` refuses because the uninspected packages can change the dependency
 set. Index URLs are not printed. Other index choices, mirrors, URLs with credentials, ports, queries or fragments,
-compound commands, and index options on a `-r FILE` or `uv pip install` line are still refused.
+compound commands, and index options on a `-r FILE` line are still refused, as is a `uv pip install` line with
+`-r`, `-c`, `-U`, `--reinstall` or `--reinstall-package` (which would also replace what earlier lines installed) or
+without `--system`.
 
 **`uv pip install` flags.** `--system` (or an earlier `ENV UV_SYSTEM_PYTHON=1` or
 `=true`) is required: without it uv installs into a virtual environment. Any other flag is an error, pip's own among
@@ -408,7 +412,7 @@ that quotes a requirements file or a lockfile line, in every output format.
 | `--prefer-binary` with a requirement that isn't pinned with `==`, or with `--deps` | pip may take an older release that has a wheel, while wheelgap checks the newest | Pin every requirement with `==`, or drop `--prefer-binary` |
 | An include that no `COPY` puts where pip looks (pip would stop the build), one where a `COPY` puts a different file, a URL, a `${VAR}`, an absolute path, an abbreviated option (`--req`), an include on a line with an editable, or a symlink anywhere in the chain | Which file pip reads in the image isn't known | Write the include as a plain `-r FILE` / `-c FILE` with a path relative to the including file, and `COPY` that file (not a symlink) to the same spot beside it in the image |
 | An unquoted extras requirement (`uvicorn[standard]`) when a file may match it as a glob | The shell leaves it as written unless the working folder has a file named like the requirement with one letter of the extras in place of the brackets (`uvicorns`), and then pip installs that file's name. wheelgap reads it as the requirement it spells only when it can tell that no such name is there: the folder is one the Dockerfile made, or `/` of an official python image (whose root folders, `usr`, `lib`, `etc` and the rest, are known: `pip install us[r]` there stops), not `/usr/…` or another folder of the base image; the image is one wheelgap read, and no `COPY` from the build context, `WORKDIR`, or unread command before the install may put a matching name in it. A path with brackets (`./pkg[dev]`, `-e ./pkg[dev]`) stops as a project folder or an editable install | Quote it (`'uvicorn[standard]'`) and it is read whatever the folder holds |
-| Under `uv pip install --system`, a requirement (in `FILE`, in a file it includes, or named on the line) that isn't pinned with `==`, by itself or by a constraints file; or `--deps` | For a range uv and pip can pick different versions, and wheelgap picks as pip does: an unpinned requirement is an error naming the `RUN` line, the requirement and its file | Pin every requirement |
+| Under `uv pip install --system`, a requirement (in `FILE`, in a file it includes, or named on the line, except on a PyTorch-index line, above) that isn't pinned with `==`, by itself or by a constraints file; or `--deps` | For a range uv and pip can pick different versions, and wheelgap picks as pip does: an unpinned requirement is an error naming the `RUN` line, the requirement and its file | Pin every requirement |
 | Under `uv pip install`, a `-r` or `-c` file not named `*.txt` or `*.in` | uv reads other names as locks, scripts or projects | Name a requirements file `*.txt` or `*.in`, or install it with pip |
 | Under `uv pip install`, an option line other than a plain `-r FILE` or `-c FILE` in any file the line reads (`--extra-index-url`, `--index-url`, `--no-binary`, `--only-binary`, `--pre`, `-e`) | uv reads these by its own rules, and with a second index it takes the first one that has the package, where pip takes the best file of them all. A requirement with its own `--hash` is fine | Keep the file to plain requirements and `-r`/`-c` lines |
 | Under `uv pip install`, a `-r` inside a constraints file | pip installs what it names, uv only constrains with it | Move the `-r` to a requirements file |

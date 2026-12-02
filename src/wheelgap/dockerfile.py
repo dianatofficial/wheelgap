@@ -3470,7 +3470,7 @@ class _RunReader:
         exited: str | None = None  # an `exit` or `return` before the command: it may never run
         image_path = self.path  # a RUN is a shell of its own: what it does to PATH ends with it
         groups = self._and_or_lists(commands)
-        pytorch = _pytorch_requirements(args)
+        pytorch = _pytorch_requirements(rest, uv_system=uv_system)
         arithmetic = [
             m.group(1)
             for inner in _ARITHMETIC_RE.finditer(rest)
@@ -3695,12 +3695,35 @@ class _RunReader:
             # Input from a redirect or a pipe: an interpreter with no script named runs it (`python < setup.py`).
             # `3< FILE` opens another file descriptor (its operator is "3<"), not the input.
             stdin = command.before == "|" or any(op in ("<", "<<<", "<>", "<&") for op, _ in command.redirects)
-            if pytorch:
-                self._python("pip", "pip", cwd, "pip install", stop)
-                kind, detail = self._into(
-                    ("install", _Install(False, [], [], False, pytorch, None, None, pytorch=True)),
-                    self._environment("pip", cwd),
-                )
+            if pytorch is not None:
+                is_uv, pytorch_names, uv_flags, no_deps = pytorch
+                if is_uv:
+                    if self.path is not None:
+                        self._python("python", "python", cwd, "uv pip install", stop)
+                    kind, detail = self._into(
+                        (
+                            "install",
+                            _Install(
+                                True,
+                                [],
+                                [],
+                                False,
+                                pytorch_names,
+                                None,
+                                None,
+                                no_deps=no_deps,
+                                pytorch=True,
+                                uv_flags=uv_flags,
+                            ),
+                        ),
+                        None,
+                    )
+                else:
+                    self._python("pip", "pip", cwd, "pip install", stop)
+                    kind, detail = self._into(
+                        ("install", _Install(False, [], [], False, pytorch_names, None, None, pytorch=True)),
+                        self._environment("pip", cwd),
+                    )
             else:
                 kind, detail = self._classify(number, words, cwd, uv_system, stop, stdin) if words else ("shell", "")
             if kind in ("install", "installer-tools", "pip"):
@@ -4583,14 +4606,28 @@ def _install_index_option(words: list[str], uv: bool) -> str | None:
     return None
 
 
-def _pytorch_requirements(args: str) -> list[str]:
-    """The narrow exception is one literal, shell-form RUN pip install NAME... with a single index option."""
+def _pytorch_requirements(
+    args: str, *, uv_system: bool = False
+) -> tuple[bool, list[str], tuple[str, ...], bool] | None:
+    """The narrow exception is one literal, shell-form RUN pip install or uv pip install NAME... with a single
+    PyTorch index option."""
     words = re.split(r"[ \t]+", args.strip(" \t"))
-    if words[:2] != ["pip", "install"]:
-        return []
+    is_uv = False
+    i = 2
+    if words[:2] == ["uv", "pip"]:
+        is_uv = True
+        pre_install: list[tuple[_UvFlag, str, str | None]] = []
+        while i < len(words) and (found := _uv_flag(words, i, "pip")):
+            pre_install.append((found[0], words[i].partition("=")[0], found[2]))
+            i += found[1]
+        if words[i : i + 1] != ["install"] or _uv_flags_problem(pre_install) is not None:
+            return None
+        i += 1
+    elif words[:2] != ["pip", "install"]:
+        return None
     names: list[str] = []
     has_index = False
-    i = 2
+    other: list[str] = []
     while i < len(words):
         word = words[i]
         i += 1
@@ -4600,17 +4637,35 @@ def _pytorch_requirements(args: str) -> list[str]:
                 url = words[i]
                 i += 1
             if has_index or not _PYTORCH_URL.fullmatch(url):
-                return []
+                return None
             has_index = True
-        elif (
+        else:
+            other.append(word)
+    if not has_index:
+        return None
+    uv_flags: tuple[str, ...] = ()
+    no_deps = False
+    if is_uv:
+        read, other = _read_uv_flags(other, "install")
+        if _uv_flags_problem(read) is not None:
+            return None
+        uv_flags = tuple(flag.names[0] for flag, _, _ in read)
+        # -U and --reinstall would also replace what earlier, checked lines installed, from PyTorch's index.
+        if any(name in ("-r", "-c", "--upgrade", "--reinstall", "--reinstall-package") for name in uv_flags):
+            return None
+        if not (uv_system or "--system" in uv_flags):
+            return None
+        no_deps = "--no-deps" in uv_flags
+    for word in other:
+        if (
             _LITERAL_REQUIREMENT.fullmatch(word)
             and _requirement_name(word) is not None
             and not word.lower().endswith(_ARCHIVE_SUFFIXES)
         ):
             names.append(word)
         else:
-            return []
-    return names if has_index else []
+            return None
+    return (is_uv, names, uv_flags, no_deps) if names else None
 
 
 def _command_line_requirement(number: int, tool: str, text: str) -> str:
@@ -5551,7 +5606,7 @@ def _dockerfile_requirements(
             loose = [
                 name for name in install.names if requirement_to_package(name, "").version is None
             ]  # with a marker or extras, a pin is still a pin
-            if uv and loose:
+            if uv and loose and not install.pytorch:
                 raise DockerfileError(
                     f"line {number}: uv pip install: {loose[0]} isn't pinned with ==, and uv and pip can pick "
                     "different versions for a range: pin it"
