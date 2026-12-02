@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- `--explain --build-info`: a `source` release whose `.tar.gz` sdist plainly has nothing to compile now says `no compiled-language files in the sdist`, unless a build lab verdict says otherwise: it builds with setuptools, hatchling, flit-core, poetry-core or pdm-backend and their plain helpers only, with no compiled-language files, prebuilt binaries, bundled archives or build manifests, no build hook, command class or `ext-modules` setting, and a `setup.py`, if any, that builds no extension, imports only setuptools and a few standard modules, and starts no other code. This covers plain `setuptools` and no-`pyproject.toml` sdists (`docopt`, `jieba`). (#904, thanks [@dianatofficial](https://github.com/dianatofficial))
+- `--explain --build-info`: a `source` release whose `.tar.gz` sdist plainly has nothing to compile now says `no compiled-language files in the sdist`, unless a build lab verdict says otherwise: it builds with setuptools, hatchling, flit-core, poetry-core or pdm-backend and their plain helpers only, with no compiled-language files, prebuilt binaries, bundled archives or build manifests, no build hook, command class or `ext-modules` setting, and a `setup.py`, if any, that builds no extension, imports only setuptools and a few standard modules, and starts no other code. This covers plain `setuptools` and no-`pyproject.toml` sdists such as `jieba`'s. (#904, thanks [@dianatofficial](https://github.com/dianatofficial))
 
 ## 0.16.0 (2026-12-01)
 

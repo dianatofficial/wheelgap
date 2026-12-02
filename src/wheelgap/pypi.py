@@ -8,6 +8,7 @@ import contextlib
 import gzip
 import hashlib
 import http.client
+import io
 import json
 import math
 import os
@@ -19,10 +20,12 @@ import string
 import tarfile
 import threading
 import time
+import tokenize
 import tomllib
 import unicodedata
 import urllib.error
 import urllib.request
+import warnings
 import zlib
 from collections.abc import Callable, Iterator
 from concurrent.futures import as_completed
@@ -550,7 +553,10 @@ _COMPILED_SUFFIXES = frozenset(
 _TEMPLATE_SUFFIXES = frozenset({".in", ".tp", ".tmpl", ".template"})
 _ARCHIVE_SUFFIXES = (".tar.gz", ".tgz", ".tar.bz2", ".tbz2", ".tar.xz", ".txz", ".tar", ".zip", ".whl", ".egg")
 # setup.cfg settings that run commands or build extensions (setuptools reads cmdclass and setup_requires there).
-_SETUP_CFG_BUILD = re.compile(r"cmdclass|setup_requires|ext_modules|libraries", re.IGNORECASE)
+# (`attr:` may import the package, and `command_packages` adds commands.)
+_SETUP_CFG_BUILD = re.compile(r"cmdclass|setup_requires|ext_modules|libraries|attr:|command_packages", re.IGNORECASE)
+_VERSIONED_SO = re.compile(r"\.so(\.\d+)+$")  # libfoo.so.1
+_AST_LOCK = threading.Lock()  # warnings.catch_warnings isn't thread-safe, and lookups run in threads
 _BUILD_MANIFESTS = frozenset({"cargo.toml", "cmakelists.txt", "meson.build", "binding.gyp"})
 _SETUP_COMPILED = re.compile(
     r"ext_modules|ext-modules|\bExtension\b|add_extension|cffi_modules|rust_extensions|mypycify|cythonize|build_ext"
@@ -772,7 +778,7 @@ def _root_pyproject(stream: _Limited) -> bytes | None:
                 stem, suffix = posixpath.splitext(leaf)
                 if suffix in _TEMPLATE_SUFFIXES:
                     suffix = posixpath.splitext(stem)[1]
-                if leaf in _BUILD_MANIFESTS or suffix in _COMPILED_SUFFIXES:
+                if leaf in _BUILD_MANIFESTS or suffix in _COMPILED_SUFFIXES or _VERSIONED_SO.search(leaf):
                     compiled = True
                 if (len(parts) == 1 and leaf in _ROOT_HOOKS) or leaf.endswith(_ARCHIVE_SUFFIXES):
                     setup_uncertain = True
@@ -820,8 +826,10 @@ def _root_pyproject(stream: _Limited) -> bytes | None:
         pure = True
     else:
         try:
-            pure = _setup_py_pure(setup_data.decode("utf-8"))
-        except UnicodeDecodeError:
+            # setuptools reads setup.py with its coding line (tokenize.open): only UTF-8 is read here.
+            encoding, _ = tokenize.detect_encoding(io.BytesIO(setup_data).readline)
+            pure = _setup_py_pure(setup_data.decode("utf-8-sig")) if encoding in ("utf-8", "utf-8-sig") else None
+        except (SyntaxError, UnicodeDecodeError):
             pure = None
     if (box := _sdist_pure.get()) is not None:
         box.append(pure)
@@ -836,7 +844,8 @@ def _setup_py_pure(text: str) -> bool | None:
     if _SETUP_DYNAMIC.search(text):
         return None
     try:
-        tree = ast.parse(text)
+        with _AST_LOCK, warnings.catch_warnings(action="ignore"):  # no SyntaxWarning for '\d' on stderr
+            tree = ast.parse(text)
     except (SyntaxError, ValueError, RecursionError, MemoryError):
         return None
     for node in ast.walk(tree):

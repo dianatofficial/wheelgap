@@ -1704,6 +1704,13 @@ def test_explain_no_compiled_files_pure_sdists(
         # A source template, a prebuilt binary, a bundled archive.
         [member("nowheels-0.9/pyproject.toml", SETUPTOOLS), member("nowheels-0.9/pkg/_speedups.c.in", b"")],
         [member("nowheels-0.9/pyproject.toml", SETUPTOOLS), member("nowheels-0.9/pkg/_native.so", b"")],
+        [member("nowheels-0.9/pyproject.toml", SETUPTOOLS), member("nowheels-0.9/pkg/libs/libfoo.so.1", b"")],
+        # A version read by running the sdist's code.
+        [member("nowheels-0.9/pyproject.toml", SETUPTOOLS + b'[tool.hatch.version]\nsource = "code"\n')],
+        [
+            member("nowheels-0.9/pyproject.toml", SETUPTOOLS),
+            member("nowheels-0.9/setup.cfg", b"[metadata]\nversion = attr: pkg.__version__\n"),
+        ],
         [member("nowheels-0.9/pyproject.toml", SETUPTOOLS), member("nowheels-0.9/vendor/libfoo-1.2.tar.gz", b"")],
     ],
 )
@@ -1747,6 +1754,8 @@ def test_explain_build_plugins_and_hooks_do_not_claim_pure(capsys, tmp_path, fak
         (b"try:\n    import numpy\nexcept ImportError:\n    pass\n", None),
         (b"import os\nos.popen('make')\n", None),
         (b"setup(\n", None),  # not Python: unsure
+        (b"# -*- coding: utf-7 -*-\nsetup()\n", None),  # setuptools would decode it otherwise
+        (b"\xef\xbb\xbffrom setuptools import setup\nsetup()\n", True),  # a UTF-8 BOM is fine
         (b"from setuptools import setup\nsetup(name='x', long_description='Building one MANIFEST.in')\n", True),
     ],
 )
@@ -1754,6 +1763,15 @@ def test_setup_py_imports_decide_the_sdist_pass(tmp_path, fake_files, setup_py, 
     fake_files.files["pkg-1.0.tar.gz"] = sdist(tmp_path, member("pkg-1.0/setup.py", setup_py))
     _, pure, _ = pypi.fetch_sdist_inspect("https://files.example/pkg-1.0.tar.gz")
     assert pure is expected
+
+
+def test_setup_py_parse_prints_no_syntax_warning(tmp_path, fake_files, recwarn, capsys):
+    setup_py = b"import re\nV = re.search('\\d+', 'v1')\nsetup()\n"
+    fake_files.files["pkg-1.0.tar.gz"] = sdist(tmp_path, member("pkg-1.0/setup.py", setup_py))
+    _, pure, _ = pypi.fetch_sdist_inspect("https://files.example/pkg-1.0.tar.gz")
+    assert pure is True
+    assert not [w for w in recwarn if issubclass(w.category, SyntaxWarning)]
+    assert "SyntaxWarning" not in capsys.readouterr().err
 
 
 def test_explain_zip_and_refused_sdists_say_nothing(capsys, tmp_path, fake_files):

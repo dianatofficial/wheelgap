@@ -209,6 +209,14 @@ def _pyproject_pure(pyproject: object, pure: bool | None) -> bool | None:
     pdm = tool.get("pdm")
     if _has_key(tool.get("hatch"), "hooks") or (isinstance(pdm, dict) and "build" in pdm):
         return None
+    # A version read by running the sdist's own code.
+    hatch = tool.get("hatch")
+    hatch_version = hatch.get("version") if isinstance(hatch, dict) else None
+    pdm_version = pdm.get("version") if isinstance(pdm, dict) else None
+    if (isinstance(hatch_version, dict) and hatch_version.get("source") == "code") or (
+        isinstance(pdm_version, dict) and pdm_version.get("source") == "call"
+    ):
+        return None
     return pure
 
 
