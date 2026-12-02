@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- `--explain --build-info`: a `source` release whose `.tar.gz` sdist passes its checks with no compiler requirement for those targets, no `backend-path`, no Poetry `build` script, no compiled-language source/header files or build manifests (`Cargo.toml`, `CMakeLists.txt`, `meson.build`, `binding.gyp`), and no extension-building `setup.py` (`ext_modules`, `Extension(`, `cffi_modules`, `rust_extensions`) now prints `no compiled-language files in the sdist` when no build lab verdict overrides it, including plain `setuptools` and no-`pyproject.toml` sdists (`docopt`, `jieba`). (#904, thanks [@dianatofficial](https://github.com/dianatofficial))
+- `--explain --build-info`: a `source` release whose `.tar.gz` sdist plainly has nothing to compile now says `no compiled-language files in the sdist`, unless a build lab verdict says otherwise: it builds with setuptools, hatchling, flit-core, poetry-core or pdm-backend and their plain helpers only, with no compiled-language files or build manifests, no build hook or `ext-modules` table, and a `setup.py`, if any, that builds no extension and imports only setuptools and a few standard modules. This covers plain `setuptools` and no-`pyproject.toml` sdists (`docopt`, `jieba`). (#904, thanks [@dianatofficial](https://github.com/dianatofficial))
 
 ## 0.16.0 (2026-12-01)
 

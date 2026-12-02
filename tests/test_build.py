@@ -1650,6 +1650,32 @@ def test_explain_no_compiled_files_pure_sdists(
             member("nowheels-0.9/python3/src/_crcfunext.c", b""),
             member("nowheels-0.9/setup.py", b"try:\n  setup(ext_modules=[])\nexcept Exception:\n  setup()\n"),
         ],
+        # setuptools' ext-modules table compiles with no setup.py and no source file wheelgap knows.
+        [
+            member(
+                "nowheels-0.9/pyproject.toml",
+                SETUPTOOLS + b'[tool.setuptools]\next-modules = [{name = "pkg._s", sources = ["pkg/_s.cc"]}]\n',
+            ),
+            member("nowheels-0.9/pkg/__init__.py", b""),
+        ],
+        [member("nowheels-0.9/pyproject.toml", SETUPTOOLS), member("nowheels-0.9/pkg/_s.c++", b"")],
+        [member("nowheels-0.9/pyproject.toml", SETUPTOOLS), member("nowheels-0.9/pkg/f.f95", b"")],
+        [
+            member("nowheels-0.9/pyproject.toml", SETUPTOOLS),
+            member("nowheels-0.9/setup.py", b"config.add_extension('f', sources=['f.txt'])\n"),
+        ],
+        # A setup.py that hands the build to a module of its own, or runs code, may compile anything.
+        [
+            member("nowheels-0.9/pyproject.toml", SETUPTOOLS),
+            member("nowheels-0.9/setup.py", b"from setup_impl import run\nrun()\n"),
+            member("nowheels-0.9/setup_impl.py", b"setup(**{'cffi_' + 'modules': ['b.py:ffi']})\n"),
+        ],
+        [
+            member("nowheels-0.9/pyproject.toml", SETUPTOOLS),
+            member("nowheels-0.9/setup.py", b"exec(open('build_it.py').read())\n"),
+        ],
+        # A Hatch build hook at the root may compile.
+        [member("nowheels-0.9/pyproject.toml", SETUPTOOLS), member("nowheels-0.9/hatch_build.py", b"")],
     ],
 )
 def test_explain_compiled_and_cffi_sdists_do_not_claim_pure(capsys, tmp_path, fake_files, members):
@@ -1657,6 +1683,44 @@ def test_explain_compiled_and_cffi_sdists_do_not_claim_pure(capsys, tmp_path, fa
     _, out, _ = run(capsys, uv_lock(tmp_path), *TARGETS, "--explain", "--build-info", "--no-cache")
     assert "  build needs: at least setuptools" in out
     assert "no compiled-language files" not in out
+
+
+@pytest.mark.parametrize(
+    "pyproject",
+    [
+        # A build plugin that compiles (mypyc), with plain .py files only.
+        b'[build-system]\nrequires = ["hatchling", "hatch-mypyc"]\nbuild-backend = "hatchling.build"\n'
+        b"[tool.hatch.build.targets.wheel.hooks.mypyc]\n",
+        # A Hatch hook table with hatchling alone.
+        b'[build-system]\nrequires = ["hatchling"]\nbuild-backend = "hatchling.build"\n'
+        b"[tool.hatch.build.hooks.custom]\n",
+        # A backend wheelgap doesn't know (sip generates C++ at build time).
+        b'[build-system]\nrequires = ["sip"]\nbuild-backend = "sipbuild.api"\n',
+    ],
+)
+def test_explain_build_plugins_and_hooks_do_not_claim_pure(capsys, tmp_path, fake_files, pyproject):
+    members = [member("nowheels-0.9/pyproject.toml", pyproject), member("nowheels-0.9/pkg/__init__.py", b"")]
+    fake_files.files["nowheels-0.9.tar.gz"] = sdist(tmp_path, *members, name="nowheels-0.9.tar.gz")
+    _, out, _ = run(capsys, uv_lock(tmp_path), *TARGETS, "--explain", "--build-info", "--no-cache")
+    assert "nowheels 0.9 on linux-x86_64: ● source" in out
+    assert "no compiled-language files" not in out
+
+
+@pytest.mark.parametrize(
+    ("setup_py", "expected"),
+    [
+        (b"import os, re\nfrom setuptools import setup, find_packages\nsetup(packages=find_packages())\n", True),
+        (b"import re\nVERSION = re.compile(r'x')\nsetup()\n", True),  # re.compile isn't a build
+        (b"from setuptools import Extension\n", False),
+        (b"from . import helpers\n", None),
+        (b"import numpy\n", None),
+        (b"import subprocess\nsubprocess.check_call(['make'])\n", None),
+    ],
+)
+def test_setup_py_imports_decide_the_sdist_pass(tmp_path, fake_files, setup_py, expected):
+    fake_files.files["pkg-1.0.tar.gz"] = sdist(tmp_path, member("pkg-1.0/setup.py", setup_py))
+    _, pure, _ = pypi.fetch_sdist_inspect("https://files.example/pkg-1.0.tar.gz")
+    assert pure is expected
 
 
 def test_explain_zip_and_refused_sdists_say_nothing(capsys, tmp_path, fake_files):

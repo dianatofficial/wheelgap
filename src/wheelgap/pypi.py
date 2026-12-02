@@ -520,10 +520,35 @@ _COMPILED_SUFFIXES = frozenset(
         ".asm",
         ".i",
         ".swg",
+        ".c++",
+        ".f77",
+        ".f95",
+        ".f03",
+        ".f08",
+        ".for",
+        ".ftn",
+        ".pyf",
+        ".cuh",
+        ".sip",
+        ".src",
+        ".zig",
+        ".nim",
+        ".d",
     }
 )
 _BUILD_MANIFESTS = frozenset({"cargo.toml", "cmakelists.txt", "meson.build", "binding.gyp"})
-_SETUP_COMPILED = re.compile(r"ext_modules|Extension\s*\(|cffi_modules|rust_extensions")
+_SETUP_COMPILED = re.compile(
+    r"ext_modules|ext-modules|\bExtension\b|add_extension|cffi_modules|rust_extensions|mypycify|cythonize|build_ext"
+)
+# A setup.py that imports anything but these, or runs code it builds or finds, may compile in a module wheelgap
+# doesn't read (`from setup_impl import run`), so the sdist pass is unsure of it.
+_SETUP_IMPORTS = frozenset(
+    {"__future__", "setuptools", "distutils", "os", "sys", "io", "re", "codecs", "pathlib", "glob", "json", "warnings"}
+)
+_SETUP_IMPORT = re.compile(r"^[ \t]*(?:from[ \t]+([\w.]+)[ \t]+import|import[ \t]+([^#\n;]+))", re.MULTILINE)
+_SETUP_DYNAMIC = re.compile(r"\bexec\b|\beval\b|__import__|\brunpy\b|\bimportlib\b|\bsubprocess\b|\bsystem\b")
+# Build hooks Hatch and PDM run from the sdist's root, which may compile.
+_ROOT_HOOKS = frozenset({"hatch_build.py", "pdm_build.py"})
 _sdist_pure: ContextVar[list[bool | None] | None] = ContextVar("_sdist_pure", default=None)
 _HEADER_TYPES = (tarfile.GNUTYPE_LONGNAME, tarfile.GNUTYPE_LONGLINK, tarfile.XHDTYPE, tarfile.XGLTYPE, b"X")
 _MEMBER_TYPES = (
@@ -729,6 +754,8 @@ def _root_pyproject(stream: _Limited) -> bytes | None:
                 leaf = lowered[-1]
                 if leaf in _BUILD_MANIFESTS or posixpath.splitext(leaf)[1] in _COMPILED_SUFFIXES:
                     compiled = True
+                if len(parts) == 1 and leaf in _ROOT_HOOKS:
+                    setup_uncertain = True
                 if path == "setup.py":
                     if (
                         member.type not in (tarfile.REGTYPE, tarfile.AREGTYPE)
@@ -762,12 +789,25 @@ def _root_pyproject(stream: _Limited) -> bytes | None:
         pure = True
     else:
         try:
-            pure = not _SETUP_COMPILED.search(setup_data.decode("utf-8"))
+            pure = _setup_py_pure(setup_data.decode("utf-8"))
         except UnicodeDecodeError:
             pure = None
     if (box := _sdist_pure.get()) is not None:
         box.append(pure)
     return found
+
+
+def _setup_py_pure(text: str) -> bool | None:
+    """False when setup.py builds an extension, None when it may do so somewhere wheelgap doesn't read, else True."""
+    if _SETUP_COMPILED.search(text):
+        return False
+    if _SETUP_DYNAMIC.search(text):
+        return None
+    for found in _SETUP_IMPORT.finditer(text):
+        names = [found.group(1)] if found.group(1) else [n.split()[0] for n in found.group(2).split(",") if n.strip()]
+        if any(name.split(".")[0] not in _SETUP_IMPORTS for name in names):
+            return None
+    return True
 
 
 def fetch_sdist_inspect(
